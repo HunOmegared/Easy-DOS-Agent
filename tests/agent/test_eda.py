@@ -301,9 +301,19 @@ class Machine:
             self.dos(ah, al)
         elif intno == 0x2F:
             if ah == 0xE7 and al == 0 and self.installed_seg is not None:
-                self.w(UC_X86_REG_AX, (ax & 0xFF00) | 0xFF)
-                self.w(UC_X86_REG_BX, 0x4144)       # 'DA'
-                self.w(UC_X86_REG_ES, self.installed_seg)
+                # run the resident copy's own INT 2Fh handler, as DOS would
+                seg, off = self.vectors[0x2F]
+                if seg == self.installed_seg:
+                    sp = self.r(UC_X86_REG_SP)
+                    self.push(0x0202)
+                    self.push(self.r(UC_X86_REG_CS))
+                    self.push(self.r(UC_X86_REG_IP))
+                    self.w(UC_X86_REG_CS, seg)
+                    self.w(UC_X86_REG_IP, off)
+                else:                               # an older build answers without CX
+                    self.w(UC_X86_REG_AX, (ax & 0xFF00) | 0xFF)
+                    self.w(UC_X86_REG_BX, 0x4144)
+                    self.w(UC_X86_REG_ES, self.installed_seg)
         elif intno in (0x60, 0xF0):
             self.pkt(ah, al)
         elif intno == 0xF1:
@@ -1030,6 +1040,14 @@ def main():
     old.tick()
     p = old.sent[0][42:] if len(old.sent) == 1 else b""
     check("DOS 3.00: file operation answered with status 6", p[6:7] == b"\x06" and 0x3D not in old.dos_calls)
+    # another build in memory: refuse /U and a second install, touch nothing
+    ob = Machine(None)
+    ob.installed_seg = 0x3000                      # pretend an old build lives there
+    code = ob.run_com(PROG_SEG, b" /u")
+    check("/U with another build in memory: refused with a clear message",
+          code == 1 and "Another version" in ob.out.decode("latin-1") and not ob.released and not ob.freed)
+    code = ob.run_com(PROG_SEG, b" /ip:10.0.0.9")
+    check("install with another build in memory: refused", code == 1 and "Another version" in ob.out.decode("latin-1"))
     m5 = Machine(None)
     code = m5.run_com(PROG_SEG, b" /bogus")
     check("bad option: usage shown", code == 1 and "Usage" in m5.out.decode("latin-1"))

@@ -496,6 +496,7 @@ int2f:
         jnz     .chain
         mov     al,0FFh
         mov     bx,'DA'
+        mov     cx,LAYOUT                       ; which build: data offsets
         push    cs
         pop     es
         iret
@@ -1482,6 +1483,7 @@ stack_top:
 resident_end:
 
 RESPARAS  equ   (resident_end - $$ + 100h + 15) / 16
+LAYOUT    equ   (resident_end - $$) ^ (pkt_real - $$) ^ (cl_ip - $$)   ; changes with the resident layout
 
 ; ============================================================================
 ;  Transient part: everything below is dropped when the TSR stays resident
@@ -1498,14 +1500,19 @@ init:
 
         mov     ax,MUXID*256                    ; already installed?
         xor     bx,bx
+        xor     cx,cx
         int     2Fh
         cmp     al,0FFh
         jne     .notinst
         cmp     bx,'DA'
         jne     .notinst
+        cmp     cx,LAYOUT                       ; the same build?
+        jne     .other
         cmp     byte [opt_u],0
         jne     uninstall
         mov     dx,msg_already
+        jmp     fail
+.other: mov     dx,msg_otherver
         jmp     fail
 .notinst:
         cmp     byte [opt_u],0
@@ -2319,6 +2326,8 @@ msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/HOS
             db  '  /U removes the agent from memory.',13,10,'$'
 msg_already db  'The agent is already installed. Use EDA /U to remove it.',13,10,'$'
 msg_notinst db  'The agent is not installed.',13,10,'$'
+msg_otherver db 'Another version of the agent is in memory. Remove it with the EDA.COM it',13,10
+            db  'was loaded from (EDA /U), then load this one.',13,10,'$'
 msg_noip    db  'No IP address. Give /IP:a.b.c.d or set MTCPCFG (run DHCP first).',13,10,'$'
 msg_nodrv   db  'No packet driver found (INT 60h-80h). Load the card',27h,'s packet driver first.',13,10,'$'
 msg_notether db 'The packet driver is not an Ethernet driver.',13,10,'$'
