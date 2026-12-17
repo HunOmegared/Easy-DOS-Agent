@@ -11,6 +11,8 @@
   10.0.2.x address (SLiRP, host 10.0.2.2); the own address is refused.
 * The mTCP file is found through `MTCPCFG` (and `MTCP_CFG`), read up to 32000 bytes.
 * Packet driver calls keep DS and ES (`driver_info` returns DS:SI).
+* The packet driver is shared: mTCP programs (Easy Commander, FTP, ...) run
+  while the agent is loaded; `EDA /U` waits until they have quit.
 * Files: list, read, write, delete, mkdir (DOS 3.10+), run only when DOS is
   safe to call (InDOS, critical error flag, INT 13h, INT 28h at the prompt);
   host tools and commands `ls`, `cat`, `get`, `put`, `rm`, `mkdir`, with a copy

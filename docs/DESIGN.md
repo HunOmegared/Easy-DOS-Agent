@@ -41,6 +41,19 @@ entered twice.
 * **Needs DOS** (files): only from INT 28h (DOS waiting at the prompt) or when
   the InDOS and critical error flags are clear and no INT 13h call runs.
 
+### Sharing the packet driver
+
+A packet driver hands each frame type (IP, ARP) to one program only, so with
+the agent loaded mTCP programs could not start. The agent therefore hooks
+the packet driver's interrupt and answers like a packet driver (`PKT DRVR`
+signature): `access_type` for IP or ARP gives a virtual handle, other calls go
+to the real driver with virtual handles turned into the agent's own. In the
+receiver, a frame for the agent's UDP port stays with the agent, ARP goes to
+both, everything else to the program, through the same two upcalls a driver
+makes. When the agent's buffer is busy (a file request waits for DOS), frames
+go straight into the program's buffer, so its traffic never stops. The agent
+calls the real driver with a far call, not through the interrupt.
+
 ### Configuration
 
 Zero configuration on machines that already use mTCP: `EDA` reads `IPADDR`,

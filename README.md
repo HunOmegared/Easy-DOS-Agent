@@ -2,7 +2,7 @@
 
 Lets an **AI agent** (or you, or a script) use a real **MS-DOS PC** over the
 network: read its screen and type on its keyboard, while any text-mode program
-runs. A tiny TSR on the DOS side (`EDA.COM`, about 5 KB, runs on an 8088)
+runs. A tiny TSR on the DOS side (`EDA.COM`, about 6.5 KB, runs on an 8088)
 talks to the network card's packet driver directly; a small **host program** on
 a modern PC (`edahost`) offers the DOS machine to AI apps through **MCP**, and
 to people through the command line.
@@ -35,11 +35,24 @@ driver, and the AI app you already use. No API key and no extra hardware.
    EDA /IP:192.168.1.50 /NAME:RETRO486
    ```
 
+   Other network programs that use mTCP (Easy Commander, FTP, ...) keep
+   working while the agent is loaded: the agent shares the packet driver with
+   them (see below).
+
    Options: `/IP:a.b.c.d`, `/NAME:name` (up to 15 characters), `/PORT:n`
    (UDP, default 6510), `/INT:60` (packet driver interrupt, found
    automatically between 60h and 80h), `/HOST:a.b.c.d` (call-home mode, see
    below), `/KBD:BIOS` (never use the keyboard controller), `/U` to remove
    the agent from memory.
+
+### Sharing the packet driver
+
+A packet driver gives each frame type (IP, ARP) to one program only. So that
+mTCP programs can still run, `EDA` takes over the packet driver's interrupt
+and looks like a packet driver itself: a program that asks for IP or ARP gets
+a virtual handle, frames for the agent's UDP port stay with the agent,
+everything else goes to the program, and ARP goes to both. Load `EDA` first,
+then the other programs; `EDA /U` waits until they have quit.
 
 ### Behind NAT (86Box SLiRP): call-home mode
 

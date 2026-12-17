@@ -31,7 +31,9 @@ SQSIZE    equ   128             ; scan code queue, power of two, < 256
 FEEDMAX   equ   24              ; scan codes fed per timer tick at most
 HOLDMAX   equ   90              ; ticks a file request may wait for DOS (5 s)
 MAXLIST   equ   60              ; directory entries per reply
-MAXPATH   equ   128             ; call-home beacon about once a second
+MAXPATH   equ   128
+VH_IP     equ   0ED01h          ; virtual handles given to other programs
+VH_ARP    equ   0ED02h             ; call-home beacon about once a second
 
 start:  jmp     init
 
@@ -96,13 +98,111 @@ host_mac  times 6 db 0
 ; ----------------------------------------------------------------------------
 ;  Packet driver call. The INT number is patched at install time.
 ; ----------------------------------------------------------------------------
-pkt_call:                       ; DS and ES are kept: driver_info returns
-        push    ds              ; its name in DS:SI, and some drivers are
-        push    es              ; careless with ES
-          db    0CDh
-pktvec    db    60h
+pktvec    db    60h             ; the packet driver's INT number
+pkt_real  dd    0               ; the real packet driver (before our hook)
+cl_ip     dd    0               ; receivers of other programs (0 = none)
+cl_arp    dd    0
+rclient   dd    0               ; receiver for the frame being delivered
+rclient_h dw    0
+rx_handle dw    0               ; driver handle the frame in rxbuf came in on
+rmode     db    0               ; 0 none, 1 frame goes to rxbuf, 2 straight to a client
+
+pkt_call:                       ; call the real driver; DS and ES are kept
+        push    ds              ; (driver_info returns its name in DS:SI,
+        push    es              ; and some drivers are careless with ES)
+        pushf
+        call    far [cs:pkt_real]
         pop     es
         pop     ds
+        ret
+
+; ----------------------------------------------------------------------------
+;  Packet driver sharing. EDA takes over the packet driver's interrupt and
+;  looks like a packet driver itself, so mTCP programs (Easy Commander, FTP,
+;  ...) can run while the agent is loaded: they get virtual handles for IP and
+;  ARP, frames that are not for the agent go to them, ARP goes to both.
+;  Everything else is passed to the real driver.
+; ----------------------------------------------------------------------------
+pktint:
+        jmp     short .entry
+        nop
+        db      'PKT DRVR',0
+.entry: cmp     ah,2
+        je      .access
+        cmp     ah,3
+        je      .release
+        cmp     ah,5                            ; terminate a virtual handle
+        je      .release
+.map:   cmp     bx,VH_IP                        ; virtual -> real handle
+        jne     .m2
+        mov     bx,[cs:h_ip]
+        jmp     short .chain
+.m2:    cmp     bx,VH_ARP
+        jne     .chain
+        mov     bx,[cs:h_arp]
+.chain: jmp     far [cs:pkt_real]
+.access:
+        cmp     cx,2
+        jne     .chain
+        cmp     word [si],0008h                 ; IP
+        je      .aip
+        cmp     word [si],0608h                 ; ARP
+        jne     .chain
+        cmp     word [cs:cl_arp+2],0
+        jne     .inuse
+        mov     [cs:cl_arp],di
+        mov     [cs:cl_arp+2],es
+        mov     ax,VH_ARP
+        jmp     short .ok
+.aip:   cmp     word [cs:cl_ip+2],0
+        jne     .inuse
+        mov     [cs:cl_ip],di
+        mov     [cs:cl_ip+2],es
+        mov     ax,VH_IP
+        jmp     short .ok
+.release:
+        cmp     bx,VH_IP
+        jne     .r2
+        mov     word [cs:cl_ip+2],0
+        jmp     short .ok
+.r2:    cmp     bx,VH_ARP
+        jne     .map
+        mov     word [cs:cl_arp+2],0
+.ok:    push    bp
+        mov     bp,sp
+        and     word [bp+6],0FFFEh              ; CF=0 in the caller's flags
+        pop     bp
+        iret
+.inuse: mov     dh,10                           ; TYPE_INUSE
+        push    bp
+        mov     bp,sp
+        or      word [bp+6],1                   ; CF=1
+        pop     bp
+        iret
+
+; client_of: BX = real handle -> rclient, rclient_h of the program that
+; registered the same type; CF=1 if there is none. Changes AX.
+client_of:
+        cmp     bx,[cs:h_ip]
+        jne     .a
+        mov     ax,[cs:cl_ip]
+        mov     [cs:rclient],ax
+        mov     ax,[cs:cl_ip+2]
+        mov     [cs:rclient+2],ax
+        mov     word [cs:rclient_h],VH_IP
+        jmp     short .chk
+.a:     cmp     bx,[cs:h_arp]
+        jne     .none
+        mov     ax,[cs:cl_arp]
+        mov     [cs:rclient],ax
+        mov     ax,[cs:cl_arp+2]
+        mov     [cs:rclient+2],ax
+        mov     word [cs:rclient_h],VH_ARP
+.chk:   cmp     word [cs:rclient+2],0
+        je      .none
+        clc
+        ret
+.none:  stc
         ret
 
 ; ----------------------------------------------------------------------------
@@ -114,32 +214,157 @@ pktvec    db    60h
 receiver:
         or      ax,ax
         jnz     .copied
+        mov     byte [cs:rmode],0
         cmp     byte [cs:ready],1
         jne     .drop
-        cmp     byte [cs:rx_state],0
-        jne     .drop
+        cmp     byte [cs:rx_state],0            ; our buffer busy: the frame
+        jne     .direct                         ; can still go to a client
         cmp     cx,RXMAX
-        ja      .drop
+        ja      .direct
         cmp     cx,14
         jb      .drop
         mov     [cs:rx_len],cx
+        mov     [cs:rx_handle],bx
         mov     byte [cs:rx_age],0
         mov     byte [cs:rx_state],1
+        mov     byte [cs:rmode],1
         push    cs
         pop     es
         mov     di,rxbuf
         retf
+.direct:
+        call    client_of
+        jc      .drop
+        mov     byte [cs:rmode],2
+        mov     bx,[cs:rclient_h]
+        xor     ax,ax
+        call    far [cs:rclient]                ; the client gives ES:DI
+        mov     ax,es
+        or      ax,di
+        jnz     .dok
+        mov     byte [cs:rmode],0
+.dok:   retf
 .drop:
         inc     word [cs:drops]
         xor     di,di
         mov     es,di
         retf
 .copied:
+        cmp     byte [cs:rmode],2
+        jne     .mine
+        mov     byte [cs:rmode],0
+        mov     bx,[cs:rclient_h]
+        jmp     far [cs:rclient]                ; AX=1, CX, DS:SI as given
+.mine:  cmp     byte [cs:rmode],1
+        jne     .r
+        mov     byte [cs:rmode],0
         cmp     byte [cs:rx_state],1
         jne     .r
-        mov     byte [cs:rx_state],2
-        inc     word [cs:rxcount]
+        push    ax
+        push    bx
+        push    cx
+        push    dx
+        push    si
+        push    di
+        push    bp
+        push    ds
+        push    es
+        push    cs
+        pop     ds
+        cld
+        call    classify                        ; AL bit 0: ours, bit 1: client's
+        test    al,2
+        jz      .keep
+        push    ax
+        call    forward_rx
+        pop     ax
+.keep:  test    al,1
+        jz      .free
+        mov     byte [rx_state],2
+        inc     word [rxcount]
+        jmp     short .pop
+.free:  mov     byte [rx_state],0
+.pop:   pop     es
+        pop     ds
+        pop     bp
+        pop     di
+        pop     si
+        pop     dx
+        pop     cx
+        pop     bx
+        pop     ax
 .r:     retf
+
+; classify the frame in rxbuf (DS=CS): AL = 1 for the agent only (UDP to our
+; port), 3 for both (ARP), 2 for other programs only.
+classify:
+        mov     ax,[rxbuf+12]
+        cmp     ax,0608h
+        jne     .ip
+        mov     al,3
+        ret
+.ip:    cmp     ax,0008h
+        jne     .other
+        cmp     word [rx_len],42
+        jb      .other
+        mov     bl,[rxbuf+14]
+        and     bx,0Fh
+        shl     bx,1
+        shl     bx,1                            ; IP header length
+        test    word [rxbuf+20],0FF3Fh          ; fragment
+        jnz     .other
+        cmp     byte [rxbuf+23],17
+        jne     .other
+        mov     ax,[bx+rxbuf+16]                ; UDP destination port
+        cmp     ax,[myport]
+        jne     .other
+        mov     ax,[rxbuf+30]
+        cmp     ax,[myip]
+        jne     .bc
+        mov     ax,[rxbuf+32]
+        cmp     ax,[myip+2]
+        je      .ours
+.bc:    cmp     word [rxbuf],0FFFFh             ; or a broadcast
+        jne     .other
+        cmp     word [rxbuf+2],0FFFFh
+        jne     .other
+        cmp     word [rxbuf+4],0FFFFh
+        jne     .other
+.ours:  mov     al,1
+        ret
+.other: mov     al,2
+        ret
+
+; forward_rx: give the frame in rxbuf to the program that registered its
+; type, the way a packet driver does (two upcalls). DS=CS.
+forward_rx:
+        mov     bx,[rx_handle]
+        call    client_of
+        jc      .r
+        mov     cx,[rx_len]
+        mov     bx,[rclient_h]
+        xor     ax,ax
+        call    far [rclient]
+        mov     ax,es
+        or      ax,di
+        jz      .r
+        push    es
+        push    di
+        push    cs
+        pop     ds
+        mov     si,rxbuf
+        mov     cx,[rx_len]
+        cld
+        rep     movsb
+        pop     si
+        pop     ds                              ; DS:SI = the client's buffer
+        mov     cx,[cs:rx_len]
+        mov     bx,[cs:rclient_h]
+        mov     ax,1
+        call    far [cs:rclient]
+        push    cs
+        pop     ds
+.r:     ret
 
 ; ----------------------------------------------------------------------------
 ;  INT 08h: chain to the old handler first, then process a waiting frame
@@ -156,6 +381,7 @@ int08:
         cmp     byte [cs:rx_age],36
         jb      .beat
         mov     byte [cs:rx_state],0
+        mov     byte [cs:rmode],0
 .nofill:
         cmp     byte [cs:rx_state],2
         jne     .beat
@@ -1418,6 +1644,10 @@ init:
         mov     dx,int28
         mov     ax,2528h
         int     21h
+        mov     dx,pktint                       ; share the packet driver
+        mov     al,[pktvec]
+        mov     ah,25h
+        int     21h
 
         mov     es,[2Ch]                        ; free the environment
         mov     ah,49h
@@ -1454,10 +1684,29 @@ uninstall:                                      ; ES = resident segment
         cmp     ax,[res_seg]
         jne     .cant
         mov     es,[res_seg]
-        mov     byte [es:ready],0
         mov     al,[es:pktvec]
-        mov     [pktvec],al
+        mov     ah,35h
+        int     21h
+        mov     ax,es
+        cmp     ax,[res_seg]
+        jne     .cant
+        mov     es,[res_seg]
+        cmp     word [es:cl_ip+2],0             ; a network program still
+        jne     .busy                           ; uses the shared driver
+        cmp     word [es:cl_arp+2],0
+        jne     .busy
+        mov     byte [es:ready],0
+        mov     ax,[es:pkt_real]
+        mov     [pkt_real],ax
+        mov     ax,[es:pkt_real+2]
+        mov     [pkt_real+2],ax
         push    ds                              ; restore vectors
+        lds     dx,[es:pkt_real]
+        mov     al,[es:pktvec]
+        mov     ah,25h
+        int     21h
+        pop     ds
+        push    ds
         lds     dx,[es:old08]
         mov     ax,2508h
         int     21h
@@ -1493,6 +1742,8 @@ uninstall:                                      ; ES = resident segment
         int     21h
 .cant:
         mov     dx,msg_cant
+        jmp     fail
+.busy:  mov     dx,msg_busy
         jmp     fail
 
 usage:
@@ -1541,6 +1792,8 @@ find_pktdrv:                                    ; CF=1 if none
 check_vec:                                      ; AL = vector, CF=1 if no driver
         mov     ah,35h
         int     21h
+        mov     [pkt_real],bx
+        mov     [pkt_real+2],es
         lea     di,[bx+3]
         mov     si,pkt_sig
         mov     cx,8
@@ -2070,8 +2323,10 @@ msg_noip    db  'No IP address. Give /IP:a.b.c.d or set MTCPCFG (run DHCP first)
 msg_nodrv   db  'No packet driver found (INT 60h-80h). Load the card',27h,'s packet driver first.',13,10,'$'
 msg_notether db 'The packet driver is not an Ethernet driver.',13,10,'$'
 msg_access  db  'The packet driver refused the IP or ARP type (already in use?).',13,10,'$'
-msg_cant    db  'Cannot remove: another program has hooked INT 08h, 13h, 28h or 2Fh after the agent.',13,10,'$'
+msg_cant    db  'Cannot remove: another program has hooked INT 08h, 13h, 28h, 2Fh or the packet driver after the agent.',13,10,'$'
 msg_removed db  'Agent removed from memory.',13,10,'$'
+msg_busy    db  'A network program (e.g. Easy Commander) still uses the packet driver',13,10
+            db  'through the agent. Quit it first, then try again.',13,10,'$'
 msg_ip      db  'Listening on $'
 msg_port    db  ' UDP port $'
 msg_name    db  ', name $'

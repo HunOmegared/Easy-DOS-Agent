@@ -25,6 +25,8 @@ STOP = (BIOS_SEG, 0x0FF0)          # HLT, used as return address
 IRET08 = (BIOS_SEG, 0x0000)
 IRET2F = (BIOS_SEG, 0x0010)
 PKTDRV = (BIOS_SEG, 0x0100)
+CLIENT = (0x6000, 0x0000)
+CLIENT_BUF = (0x6000, 0x1000)
 MYMAC = bytes.fromhex("525400123456")
 PCMAC = bytes.fromhex("0a0b0c0d0e0f")
 PCIP = bytes([192, 168, 1, 10])
@@ -89,7 +91,12 @@ class Machine:
         mu.mem_write(lin(*IRET08), b"\xCF")
         mu.mem_write(lin(*IRET2F), b"\xCF")
         mu.mem_write(lin(*STOP), b"\xF4")
-        mu.mem_write(lin(*PKTDRV), b"\xEB\x0A\x00PKT DRVR\x00\xCF")
+        # fake packet driver: signature, then "INT F0h (Python) / RETF 2" (keeps the flags)
+        mu.mem_write(lin(*PKTDRV), b"\xEB\x0A\x00PKT DRVR\x00\xCD\xF0\xCA\x02\x00")
+        # fake network program (like mTCP): receiver is "INT F1h / RETF"
+        mu.mem_write(lin(*CLIENT), b"\xCD\xF1\xCB")
+        self.client_got = []
+        self.client_full = False
         mu.mem_write(lin(PKTDRV[0], PKTDRV[1] + 0x20), b"NE2000\x00")
         self.pkt_before = bytes(mu.mem_read(lin(*PKTDRV), 0x40))
         mu.mem_write(lin(BIOS_SEG, 0x0200), b"\xCF" * 256)     # default: IRET
@@ -297,8 +304,10 @@ class Machine:
                 self.w(UC_X86_REG_AX, (ax & 0xFF00) | 0xFF)
                 self.w(UC_X86_REG_BX, 0x4144)       # 'DA'
                 self.w(UC_X86_REG_ES, self.installed_seg)
-        elif intno == 0x60:
+        elif intno in (0x60, 0xF0):
             self.pkt(ah, al)
+        elif intno == 0xF1:
+            self.client_rcv()
         else:
             raise RuntimeError("unexpected INT %02Xh AX=%04X" % (intno, ax))
 
@@ -349,6 +358,24 @@ class Machine:
             self.mu.emu_stop()
         else:
             raise RuntimeError("unexpected DOS call AH=%02X" % ah)
+
+    def client_rcv(self):
+        if self.r(UC_X86_REG_AX) == 0:
+            if self.client_full:
+                self.w(UC_X86_REG_ES, 0)
+                self.w(UC_X86_REG_DI, 0)
+            else:
+                self.w(UC_X86_REG_ES, CLIENT_BUF[0])
+                self.w(UC_X86_REG_DI, CLIENT_BUF[1])
+        else:
+            ds, si, cx = self.r(UC_X86_REG_DS), self.r(UC_X86_REG_SI), self.r(UC_X86_REG_CX)
+            self.client_got.append((self.r(UC_X86_REG_BX), (ds, si), self.mem(ds, si, cx)))
+
+    def pktcall(self, regs):
+        """A network program calls the packet driver interrupt (now the agent's)."""
+        seg, off = self.vectors[0x60]
+        self.call_far(seg, off, regs, interrupt=True)
+        return self.r(UC_X86_REG_AX), self.r(UC_X86_REG_EFLAGS) & 1, self.r(UC_X86_REG_DX) >> 8
 
     def pkt(self, ah, al):
         if ah == 0x01:
@@ -504,11 +531,13 @@ def main():
     out = m.out.decode("latin-1")
     print(out)
     check("install: stays resident (AH=31h)", m.resident is not None and code == 0)
-    check("install: resident size below 6.5 KB", m.resident is not None and m.resident * 16 < 6656)
+    check("install: resident size below 7 KB", m.resident is not None and m.resident * 16 < 7168)
     check("install: IP, port, name, INT from MTCP.CFG in the message",
           "192.168.1.50 UDP port 6510, name RETRO486, packet driver INT 60h" in out)
-    check("install: INT 08h, 13h, 28h and 2Fh hooked",
-          all(m.vectors[v][0] == PROG_SEG for v in (0x08, 0x13, 0x28, 0x2F)))
+    check("install: INT 08h, 13h, 28h, 2Fh and the packet driver INT hooked",
+          all(m.vectors[v][0] == PROG_SEG for v in (0x08, 0x13, 0x28, 0x2F, 0x60)))
+    check("install: the agent's INT 60h looks like a packet driver",
+          m.mem(m.vectors[0x60][0], m.vectors[0x60][1] + 3, 8) == b"PKT DRVR")
     types = sorted(v[0] for v in m.handles.values())
     check("install: IP and ARP types registered", types == [b"\x08\x00", b"\x08\x06"])
     check("install: environment freed", ENV_SEG in m.freed)
@@ -766,6 +795,92 @@ def main():
     check("agent free again afterwards", rep is not None and rep[1] == 67)
     check("INT 23h/24h still restored after all that", ivt(0x23) == ivt23 and ivt(0x24) == ivt24)
 
+    # ---- sharing the packet driver with a network program (mTCP) -------------
+    def tcp_frame(dport=21):
+        tcp = struct.pack("!HHIIBBHHH", 1024, dport, 1, 0, 0x50, 0x02, 8192, 0, 0)
+        ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 7, 0, 64, 6, 0, PCIP, AGIP)
+        ip = ip[:10] + struct.pack("!H", csum(ip)) + ip[12:]
+        return eth(MYMAC, PCMAC, 0x0800, ip + tcp) + b"\0" * 6
+    m.mu.mem_write(lin(0x6000, 0x2000), b"\x08\x00\x08\x06")
+    ax, cf, _ = m.pktcall({UC_X86_REG_AX: 0x0201, UC_X86_REG_BX: 0xFFFF, UC_X86_REG_CX: 2,
+                           UC_X86_REG_DS: 0x6000, UC_X86_REG_SI: 0x2000,
+                           UC_X86_REG_ES: CLIENT[0], UC_X86_REG_DI: CLIENT[1]})
+    check("sharing: a program gets a virtual IP handle", cf == 0 and ax == 0xED01)
+    ax, cf, _ = m.pktcall({UC_X86_REG_AX: 0x0201, UC_X86_REG_BX: 0xFFFF, UC_X86_REG_CX: 2,
+                           UC_X86_REG_DS: 0x6000, UC_X86_REG_SI: 0x2002,
+                           UC_X86_REG_ES: CLIENT[0], UC_X86_REG_DI: CLIENT[1]})
+    check("sharing: and a virtual ARP handle", cf == 0 and ax == 0xED02)
+    ax, cf, dh = m.pktcall({UC_X86_REG_AX: 0x0201, UC_X86_REG_BX: 0xFFFF, UC_X86_REG_CX: 2,
+                            UC_X86_REG_DS: 0x6000, UC_X86_REG_SI: 0x2000,
+                            UC_X86_REG_ES: CLIENT[0], UC_X86_REG_DI: CLIENT[1]})
+    check("sharing: a second program for IP: TYPE_INUSE", cf == 1 and dh == 10)
+    m.mu.mem_write(lin(0x6000, 0x3000), b"\0" * 6)
+    ax, cf, _ = m.pktcall({UC_X86_REG_AX: 0x0600, UC_X86_REG_BX: 0xED01, UC_X86_REG_CX: 6,
+                           UC_X86_REG_ES: 0x6000, UC_X86_REG_DI: 0x3000})
+    check("sharing: get_address on the virtual handle gives the card's MAC",
+          cf == 0 and m.mem(0x6000, 0x3000, 6) == MYMAC)
+    m.sent.clear()
+    m.pktcall({UC_X86_REG_AX: 0x0400, UC_X86_REG_CX: 60, UC_X86_REG_DS: 0x6000, UC_X86_REG_SI: 0x2000})
+    check("sharing: send_pkt goes straight to the driver", len(m.sent) == 1 and len(m.sent[0]) == 60)
+
+    m.sent.clear()
+    m.client_got.clear()
+    tf = tcp_frame()
+    m.deliver(tf, h_ip)
+    check("sharing: a TCP frame goes to the program, unchanged",
+          len(m.client_got) == 1 and m.client_got[0][0] == 0xED01 and m.client_got[0][2] == tf
+          and m.client_got[0][1] == CLIENT_BUF)
+    m.tick()
+    check("sharing: the agent does not answer it", m.sent == [])
+    m.client_got.clear()
+    m.deliver(udp_frame(req(1, 80)), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("sharing: UDP to the agent's port: agent answers, program gets nothing",
+          rep is not None and rep[1] == 80 and m.client_got == [])
+    m.sent.clear()
+    m.deliver(arp_request(AGIP), h_arp)
+    m.tick()
+    check("sharing: ARP goes to both (agent answers, program gets a copy)",
+          len(m.sent) == 1 and m.sent[0][12:14] == b"\x08\x06" and len(m.client_got) == 1
+          and m.client_got[0][0] == 0xED02)
+    # the agent waits for DOS with a file request: the program's traffic still flows
+    m.indos(1)
+    m.client_got.clear()
+    m.sent.clear()
+    m.deliver(udp_frame(req(8, 81, struct.pack("<IH", 0, 5) + b"C:\\CONFIG.SYS\0")), h_ip)
+    m.tick()
+    check("sharing: file request waiting for DOS", m.sent == [])
+    m.deliver(tf, h_ip)
+    check("sharing: meanwhile TCP goes straight into the program's buffer",
+          len(m.client_got) == 1 and m.client_got[0][2] == tf)
+    m.indos(0)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("sharing: the file request is answered afterwards", rep is not None and rep[1] == 81)
+    m.client_full = True
+    m.client_got.clear()
+    m.deliver(tf, h_ip)
+    m.tick()
+    check("sharing: program without buffer space: frame dropped, agent fine", m.client_got == [])
+    m.client_full = False
+    rep = fcall(1, b"", 82)
+    check("sharing: agent still answers", rep is not None and rep[1] == 82)
+
+    # removal is refused while the program is registered
+    m.installed_seg = PROG_SEG
+    code = m.run_com(0x2000, b" /u")
+    check("/U refused while a network program uses the driver",
+          code == 1 and "still uses the packet driver" in m.out.decode("latin-1") and m.vectors[0x60][0] == PROG_SEG)
+    m.installed_seg = None
+    for h in (0xED01, 0xED02):
+        ax, cf, _ = m.pktcall({UC_X86_REG_AX: 0x0300, UC_X86_REG_BX: h})
+    check("sharing: the program releases its virtual handles", cf == 0)
+    m.client_got.clear()
+    m.deliver(tf, h_ip)
+    m.tick()
+    check("sharing: after release no more frames to the program", m.client_got == [])
+
     # unknown operation, ignored frames
     m.sent.clear()
     m.deliver(udp_frame(req(0x55, 17)), h_ip)
@@ -808,7 +923,8 @@ def main():
     m.freed.clear()
     code = m.run_com(0x2000, b" /u")
     check("/U: exits with 0", code == 0 and "removed" in m.out.decode("latin-1"))
-    check("/U: INT 08h, 13h, 28h and 2Fh restored", m.vectors[0x08] == IRET08 and m.vectors[0x2F] == IRET2F
+    check("/U: INT 08h, 13h, 28h, 2Fh and the packet driver INT restored",
+          m.vectors[0x08] == IRET08 and m.vectors[0x2F] == IRET2F and m.vectors[0x60] == PKTDRV
           and m.vectors[0x13] == (BIOS_SEG, 0x213) and m.vectors[0x28] == (BIOS_SEG, 0x228))
     check("/U: both handles released", sorted(m.released) == sorted([h_ip, h_arp]))
     check("/U: resident memory freed", PROG_SEG in m.freed)
