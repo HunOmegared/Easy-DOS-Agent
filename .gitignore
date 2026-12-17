@@ -1,0 +1,6 @@
+agent/EDA.COM
+agent/*.LST
+host/edahost
+host/edahost.exe
+__pycache__/
+*.zip

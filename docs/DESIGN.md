@@ -1,0 +1,88 @@
+# Easy DOS Agent - design
+
+## Goal
+
+Let an AI agent (or a person, or a script) use a real DOS PC the way a person
+at its keyboard would: read the screen, type, and later move files and run
+programs. It should cost nothing: the network card already in the machine, a
+free packet driver, and an AI app the user already has. No API key, no extra
+hardware.
+
+## Shape
+
+```
+AI app (Claude Desktop, Claude Code, Codex, Cursor, a local model...)
+   |  MCP (stdio)            or: command line, scripts
+edahost  (Windows / Linux / macOS, Go, one executable)
+   |  UDP, port 6510
+EDA.COM  (DOS TSR, about 4.5 KB) + the card's packet driver
+```
+
+### Why a TSR without TCP/IP
+
+A TSR can see and type while any program runs, which a foreground program
+cannot. A full TCP/IP stack (mTCP) does not fit in a TSR and cannot run from an
+interrupt, so the agent carries only what it needs: it answers ARP requests for
+its address and handles UDP requests. Replies go back to the MAC and IP the
+request came from, so the agent never has to look up an address itself.
+
+The packet driver calls the agent's receiver at interrupt time. The receiver
+only stores the frame (one buffer; while it is full, new frames are dropped and
+the host repeats). The work is done on the next timer tick (INT 08h), after the
+old timer handler, on the agent's own stack, and only when no other hardware
+interrupt is in service (checked in the PIC), so the packet driver is never
+entered twice.
+
+### Safe and unsafe work
+
+* **Safe at any time** (no DOS calls): reading memory and the screen, putting
+  keys into the BIOS buffer, reading the BIOS data area. This is what version
+  0.1 does.
+* **Needs DOS** (files): only from INT 28h (DOS waiting at the prompt) or when
+  the InDOS and critical error flags are clear. Planned.
+
+### Configuration
+
+Zero configuration on machines that already use mTCP: `EDA` reads `IPADDR`,
+`HOSTNAME` and `PACKETINT` from the file in `MTCP_CFG` (which mTCP's `DHCP`
+fills in). Otherwise `/IP:`, `/NAME:`, `/INT:` and `/PORT:` on the command line.
+The host finds agents by broadcast, so the user never types an address.
+
+### Host
+
+One core, three ways in:
+
+* **MCP over stdio** for AI apps. A small set of clearly described tools
+  (`dos_list_agents`, `dos_info`, `dos_screen`, `dos_type`, `dos_peek`), text
+  results, so smaller and local models can use them too.
+* **Command line** (`edahost screen`, `edahost type "dir{ENTER}"`) for people,
+  scripts and agents that run shell commands.
+* **MCP over HTTP** for remote clients: planned.
+
+Safety lives in the host, not in the model: logging of every action, and later
+backups of changed files, a read-only mode and a hotkey on the DOS side that
+releases the machine.
+
+## Phases
+
+1. **Base** (0.1, done): TSR install / remove, ARP, UDP, discovery, `HELLO`,
+   host with command line and MCP.
+2. **Eyes and hands** (0.1, done): text screen (`VIDEO` + `PEEK`), keys
+   through the BIOS buffer. Next: keys through the 8042 keyboard controller
+   (command D2h) so programs with their own keyboard handler get them too.
+3. **Files**: read, write, list through INT 28h / InDOS; backups of
+   `CONFIG.SYS` and `AUTOEXEC.BAT`; `EDA /RESUME` after a restart.
+4. **More**: graphics screenshots (13h first, then CGA, EGA/VGA planar,
+   VESA), `HOLD` (freeze the program), memory watch and search, ports.
+5. **Serial transport** for machines without a network card.
+
+## Known limits
+
+* A hard hang, POST and the BIOS setup are out of reach of any software. A
+  hardware "retro KVM" (Pico keyboard emulator + video capture + reset) can
+  cover them later and would use the same host.
+* An XT has no 8042, so keys only reach programs that read the BIOS buffer.
+* Programs that replace INT 08h without calling the old handler stop the agent
+  while they run. Protected mode programs (DOS/4GW) probably work but are not
+  tested; memory above 1 MB is out of reach.
+* Keys are typed with the US layout.

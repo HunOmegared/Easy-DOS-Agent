@@ -1,0 +1,101 @@
+# Easy DOS Agent
+
+Lets an **AI agent** (or you, or a script) use a real **MS-DOS PC** over the
+network: read its screen and type on its keyboard, while any text-mode program
+runs. A tiny TSR on the DOS side (`EDA.COM`, about 4.5 KB, runs on an 8088)
+talks to the network card's packet driver directly; a small **host program** on
+a modern PC (`edahost`) offers the DOS machine to AI apps through **MCP**, and
+to people through the command line.
+
+It costs nothing: the network card already in the machine, a free packet
+driver, and the AI app you already use. No API key and no extra hardware.
+
+> Status: **0.1, early**. Screen reading and typing work; file transfer and
+> graphics screens are planned (see [docs/DESIGN.md](docs/DESIGN.md)). Tested on
+> an emulated 8086 and against the host end to end; **not yet tested on real
+> hardware or in 86Box**.
+
+## DOS side
+
+1. Load the packet driver of your network card (e.g. `NE2000 0x60 3 0x300`).
+2. Load the agent:
+
+   ```
+   EDA
+   ```
+
+   If you use mTCP (run `DHCP` first), `EDA` takes the IP address, the
+   computer name and the packet driver interrupt from the mTCP configuration
+   file (`MTCP_CFG`). Otherwise give them:
+
+   ```
+   EDA /IP:192.168.1.50 /NAME:RETRO486
+   ```
+
+   Options: `/IP:a.b.c.d`, `/NAME:name` (up to 15 characters), `/PORT:n`
+   (UDP, default 6510), `/INT:60` (packet driver interrupt, found
+   automatically between 60h and 80h), `/U` to remove the agent from memory.
+
+## Host side
+
+```
+edahost list                         find the DOS machines on the network
+edahost info                         agent and DOS version
+edahost screen                       print the text screen
+edahost type "dir /w{ENTER}"         type on the DOS keyboard
+edahost peek 0040:0000 64            hex dump of DOS memory
+edahost -agent RETRO486 screen       pick a machine by name (or IP address)
+```
+
+Special keys: `{ENTER} {ESC} {TAB} {BS} {UP} {DOWN} {LEFT} {RIGHT} {HOME}
+{END} {PGUP} {PGDN} {INS} {DEL} {F1}..{F12} {CTRL+C} {ALT+F} {SHIFT+TAB}`,
+`{{` and `}}` for braces. Keys use the US layout.
+
+### With an AI app (MCP)
+
+`edahost mcp` is an MCP server on stdin/stdout. Most MCP clients take a
+configuration like this one (Claude Desktop: *Settings > Developer > Edit
+Config*, file `claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "easy-dos-agent": {
+      "command": "C:\\EDA\\edahost.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+With more than one DOS machine, add `"-agent", "RETRO486"` before `"mcp"`, or
+let the AI pick one with the `agent` argument of each tool. Claude Code:
+`claude mcp add easy-dos-agent -- C:\EDA\edahost.exe mcp`. Other clients
+(Codex, Cursor, VS Code, LM Studio...) have a similar setting for stdio MCP
+servers.
+
+Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_type`, `dos_peek`.
+
+Windows may ask once whether `edahost` may use the network: allow it for
+private networks.
+
+## Building
+
+* Agent: `nasm -f bin EDA.ASM -o EDA.COM` (or `agent\BUILD.BAT`). NASM 2.x.
+* Host: `go build` in `host\` (or `host\build-windows.bat`). Go 1.21 or newer,
+  no other dependencies.
+
+## Tests
+
+* `python3 tests/agent/test_eda.py` runs the real `EDA.COM` on an emulated
+  8086 (Unicorn: `pip install unicorn`) with a fake DOS and packet driver:
+  installation, ARP, every operation, ignored frames, interrupt safety,
+  removal.
+* `go test` in `host\`: the host against a fake agent (packet loss, full
+  keyboard buffer, discovery, MCP, command line).
+* `sh tests/e2e.sh`: the real host against the real `EDA.COM` through a UDP
+  bridge.
+
+## License
+
+GPL-3.0-or-later. Copyright (C) 2026 Daniel Szentmiklosi.

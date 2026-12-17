@@ -1,0 +1,111 @@
+// Easy DOS Agent host: lets people and AI agents use a DOS machine that runs
+// EDA.COM, from the command line or as an MCP server.
+//
+// Copyright (C) 2026 Daniel Szentmiklosi
+// This program is free software: you can redistribute it and/or modify it
+// under the terms of the GNU General Public License version 3 or later.
+
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+)
+
+const hostVersion = "0.1"
+
+const usageText = `Easy DOS Agent host %s - use a DOS machine running EDA.COM
+
+Usage: edahost [options] <command> [arguments]
+
+Commands:
+  list                     find the DOS machines on the network
+  info                     agent and DOS version
+  screen                   print the text screen
+  type "text{ENTER}"       type on the DOS keyboard
+  peek SEG:OFF [length]    hex dump of DOS memory
+  mcp                      run as an MCP server on stdin/stdout (for AI agents)
+
+Options:
+`
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("edahost", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	agent := fs.String("agent", "", "DOS machine to use: name or IP address[:port] (default: the only one found)")
+	port := fs.Int("port", defaultPort, "UDP port of the agents")
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, usageText, hostVersion)
+		fs.PrintDefaults()
+		fmt.Fprintf(stderr, "\nKeys for \"type\":\n%s\n", KeyHelp)
+	}
+	if err := fs.Parse(argv); err != nil {
+		return 2
+	}
+	args := fs.Args()
+	if len(args) == 0 {
+		fs.Usage()
+		return 2
+	}
+	sel := &Selector{Port: *port, Fixed: *agent, Wait: 1500 * time.Millisecond}
+	defer sel.Close()
+
+	if args[0] == "mcp" {
+		if err := serveMCP(sel, stdin, stdout, stderr); err != nil {
+			fmt.Fprintln(stderr, "edahost:", err)
+			return 1
+		}
+		return 0
+	}
+
+	toolArgs := map[string]any{}
+	var name string
+	switch args[0] {
+	case "list":
+		name = "dos_list_agents"
+	case "info":
+		name = "dos_info"
+	case "screen":
+		name = "dos_screen"
+	case "type":
+		if len(args) < 2 {
+			fmt.Fprintln(stderr, `usage: edahost type "text{ENTER}"`)
+			return 2
+		}
+		name = "dos_type"
+		toolArgs["text"] = strings.Join(args[1:], " ")
+		toolArgs["wait_ms"] = 0
+	case "peek":
+		if len(args) < 2 {
+			fmt.Fprintln(stderr, "usage: edahost peek SEG:OFF [length]")
+			return 2
+		}
+		name = "dos_peek"
+		toolArgs["address"] = args[1]
+		if len(args) > 2 {
+			toolArgs["length"] = args[2]
+		}
+	default:
+		fmt.Fprintf(stderr, "unknown command %q\n", args[0])
+		fs.Usage()
+		return 2
+	}
+	out, err := findTool(name).Run(sel, toolArgs)
+	if err != nil {
+		fmt.Fprintln(stderr, "edahost:", err)
+		return 1
+	}
+	fmt.Fprint(stdout, out)
+	if !strings.HasSuffix(out, "\n") {
+		fmt.Fprintln(stdout)
+	}
+	return 0
+}

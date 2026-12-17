@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+"""
+Runs the real EDA.COM on an emulated 8086 (Unicorn) with a fake DOS and a fake
+packet driver, and checks installation, ARP, the UDP operations and removal.
+
+    pip install unicorn
+    python3 tests/agent/test_eda.py [path/to/EDA.COM]
+
+Exit code = number of failed checks.
+"""
+import struct
+import sys
+import os
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UC_HOOK_INTR, UC_HOOK_INSN
+from unicorn.x86_const import *
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+COM = os.path.join(HERE, "..", "..", "agent", "EDA.COM")
+
+PROG_SEG = 0x1000
+ENV_SEG = 0x0F00
+BIOS_SEG = 0xF000
+STOP = (BIOS_SEG, 0x0FF0)          # HLT, used as return address
+IRET08 = (BIOS_SEG, 0x0000)
+IRET2F = (BIOS_SEG, 0x0010)
+PKTDRV = (BIOS_SEG, 0x0100)
+MYMAC = bytes.fromhex("525400123456")
+PCMAC = bytes.fromhex("0a0b0c0d0e0f")
+PCIP = bytes([192, 168, 1, 10])
+AGIP = bytes([192, 168, 1, 50])
+
+failures = 0
+
+
+def check(what, ok):
+    global failures
+    print("%-66s %s" % (what, "ok" if ok else "FAIL"))
+    if not ok:
+        failures += 1
+
+
+def lin(seg, off):
+    return (seg << 4) + off
+
+
+class Machine:
+    def __init__(self, cfg_text=b"", cmdline=b""):
+        self.mu = Uc(UC_ARCH_X86, UC_MODE_16)
+        self.mu.mem_map(0, 0x110000)
+        self.vectors = {}
+        self.out = bytearray()
+        self.sent = []
+        self.handles = {}
+        self.released = []
+        self.freed = []
+        self.resident = None
+        self.installed_seg = None
+        self.pic_isr = 0
+        self.cfg = cfg_text
+        self.exit_code = None
+        self.next_handle = 0x10
+        mu = self.mu
+        # BIOS stubs
+        mu.mem_write(lin(*IRET08), b"\xCF")
+        mu.mem_write(lin(*IRET2F), b"\xCF")
+        mu.mem_write(lin(*STOP), b"\xF4")
+        mu.mem_write(lin(*PKTDRV), b"\xEB\x0A\x00PKT DRVR\x00\xCF")
+        for v in range(256):
+            self.set_vec(v, (BIOS_SEG, 0x0200 + v))
+        self.set_vec(0x08, IRET08)
+        self.set_vec(0x2F, IRET2F)
+        self.set_vec(0x60, PKTDRV)
+        # BIOS data area: 80x25 colour text, AT keyboard buffer
+        bda = lin(0x40, 0)
+        mu.mem_write(bda + 0x49, bytes([3]))
+        mu.mem_write(bda + 0x4A, struct.pack("<H", 80))
+        mu.mem_write(bda + 0x84, bytes([24]))
+        mu.mem_write(bda + 0x4C, struct.pack("<H", 4000))
+        mu.mem_write(bda + 0x4E, struct.pack("<H", 0))
+        mu.mem_write(bda + 0x62, bytes([0]))
+        mu.mem_write(bda + 0x50, bytes([5, 7]))     # col 5, row 7
+        mu.mem_write(bda + 0x63, struct.pack("<H", 0x3D4))
+        mu.mem_write(bda + 0x60, struct.pack("<H", 0x0607))
+        mu.mem_write(bda + 0x80, struct.pack("<HH", 0x1E, 0x3E))
+        mu.mem_write(bda + 0x1A, struct.pack("<HH", 0x1E, 0x1E))
+        # environment
+        mu.mem_write(lin(ENV_SEG, 0), b"PATH=C:\\DOS\x00MTCP_CFG=C:\\MTCP\\TCP.CFG\x00\x00")
+        mu.hook_add(UC_HOOK_INTR, self.on_int)
+        mu.hook_add(UC_HOOK_INSN, self.on_in, None, 1, 0, UC_X86_INS_IN)
+        mu.hook_add(UC_HOOK_INSN, self.on_out, None, 1, 0, UC_X86_INS_OUT)
+
+    # --- helpers --------------------------------------------------------------
+    def set_vec(self, v, segoff):
+        self.vectors[v] = segoff
+        self.mu.mem_write(v * 4, struct.pack("<HH", segoff[1], segoff[0]))
+
+    def r(self, reg):
+        return self.mu.reg_read(reg)
+
+    def w(self, reg, val):
+        self.mu.reg_write(reg, val)
+
+    def mem(self, seg, off, n):
+        return bytes(self.mu.mem_read(lin(seg, off), n))
+
+    def asciiz(self, seg, off):
+        b = bytearray()
+        while True:
+            c = self.mem(seg, off + len(b), 1)[0]
+            if c == 0:
+                return bytes(b)
+            b.append(c)
+
+    def set_cf(self, on):
+        fl = self.r(UC_X86_REG_EFLAGS)
+        self.w(UC_X86_REG_EFLAGS, (fl | 1) if on else (fl & ~1))
+
+    def on_in(self, uc, port, size, user):
+        if port == 0x20:
+            return self.pic_isr
+        return 0
+
+    def on_out(self, uc, port, size, value, user):
+        pass
+
+    # --- interrupts -------------------------------------------------------------
+    def on_int(self, uc, intno, user):
+        ax = self.r(UC_X86_REG_AX)
+        ah, al = ax >> 8, ax & 0xFF
+        if intno == 0x21:
+            self.dos(ah, al)
+        elif intno == 0x2F:
+            if ah == 0xE7 and al == 0 and self.installed_seg is not None:
+                self.w(UC_X86_REG_AX, (ax & 0xFF00) | 0xFF)
+                self.w(UC_X86_REG_BX, 0x4144)       # 'DA'
+                self.w(UC_X86_REG_ES, self.installed_seg)
+        elif intno == 0x60:
+            self.pkt(ah, al)
+        else:
+            raise RuntimeError("unexpected INT %02Xh AX=%04X" % (intno, ax))
+
+    def dos(self, ah, al):
+        ds = self.r(UC_X86_REG_DS)
+        dx = self.r(UC_X86_REG_DX)
+        if ah == 0x09:
+            off = dx
+            while True:
+                c = self.mem(ds, off, 1)
+                if c == b"$":
+                    break
+                self.out += c
+                off += 1
+        elif ah == 0x02:
+            self.out.append(dx & 0xFF)
+        elif ah == 0x30:
+            self.w(UC_X86_REG_AX, 0x1606)
+        elif ah == 0x35:
+            seg, off = self.vectors[al]
+            self.w(UC_X86_REG_ES, seg)
+            self.w(UC_X86_REG_BX, off)
+        elif ah == 0x25:
+            self.set_vec(al, (ds, dx))
+        elif ah == 0x49:
+            self.freed.append(self.r(UC_X86_REG_ES))
+            self.set_cf(False)
+        elif ah == 0x3D:
+            name = self.asciiz(ds, dx)
+            if name == b"C:\\MTCP\\TCP.CFG" and self.cfg is not None:
+                self.cfgpos = 0
+                self.w(UC_X86_REG_AX, 5)
+                self.set_cf(False)
+            else:
+                self.w(UC_X86_REG_AX, 2)
+                self.set_cf(True)
+        elif ah == 0x3F:
+            cx = self.r(UC_X86_REG_CX)
+            data = self.cfg[self.cfgpos:self.cfgpos + cx]
+            self.cfgpos += len(data)
+            self.mu.mem_write(lin(ds, dx), data)
+            self.w(UC_X86_REG_AX, len(data))
+            self.set_cf(False)
+        elif ah == 0x3E:
+            self.set_cf(False)
+        elif ah == 0x31:
+            self.resident = dx
+            self.exit_code = al
+            self.mu.emu_stop()
+        elif ah == 0x4C:
+            self.exit_code = al
+            self.mu.emu_stop()
+        else:
+            raise RuntimeError("unexpected DOS call AH=%02X" % ah)
+
+    def pkt(self, ah, al):
+        if ah == 0x01:
+            self.w(UC_X86_REG_BX, 11)
+            self.w(UC_X86_REG_CX, 0x0100)      # class 1, number 0
+            self.w(UC_X86_REG_DX, 1)
+            self.set_cf(False)
+        elif ah == 0x02:
+            ds, si, cx = self.r(UC_X86_REG_DS), self.r(UC_X86_REG_SI), self.r(UC_X86_REG_CX)
+            t = self.mem(ds, si, cx)
+            h = self.next_handle
+            self.next_handle += 1
+            self.handles[h] = (t, self.r(UC_X86_REG_ES), self.r(UC_X86_REG_DI), al)
+            self.w(UC_X86_REG_AX, h)
+            self.set_cf(False)
+        elif ah == 0x03:
+            self.released.append(self.r(UC_X86_REG_BX))
+            self.set_cf(False)
+        elif ah == 0x04:
+            ds, si, cx = self.r(UC_X86_REG_DS), self.r(UC_X86_REG_SI), self.r(UC_X86_REG_CX)
+            self.sent.append(self.mem(ds, si, cx))
+            self.set_cf(False)
+        elif ah == 0x06:
+            self.mu.mem_write(lin(self.r(UC_X86_REG_ES), self.r(UC_X86_REG_DI)), MYMAC)
+            self.w(UC_X86_REG_CX, 6)
+            self.set_cf(False)
+        else:
+            raise RuntimeError("unexpected packet driver call AH=%02X" % ah)
+
+    # --- running code -----------------------------------------------------------
+    def run_com(self, seg, cmdline):
+        mu = self.mu
+        mu.mem_write(lin(seg, 0), b"\xCD\x20" + b"\x00" * 0xFE)
+        mu.mem_write(lin(seg, 0x2C), struct.pack("<H", ENV_SEG))
+        mu.mem_write(lin(seg, 0x80), bytes([len(cmdline)]) + cmdline + b"\r")
+        mu.mem_write(lin(seg, 0x100), open(COM, "rb").read())
+        for reg in (UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS):
+            self.w(reg, seg)
+        self.w(UC_X86_REG_SP, 0xFFFE)
+        self.out = bytearray()
+        self.exit_code = None
+        mu.emu_start(lin(seg, 0x100), 0xFFFFF, count=2000000)
+        return self.exit_code
+
+    def push(self, val):
+        sp = (self.r(UC_X86_REG_SP) - 2) & 0xFFFF
+        self.w(UC_X86_REG_SP, sp)
+        self.mu.mem_write(lin(self.r(UC_X86_REG_SS), sp), struct.pack("<H", val))
+
+    def call_far(self, seg, off, regs, interrupt=False):
+        self.w(UC_X86_REG_SS, 0x3000)
+        self.w(UC_X86_REG_SP, 0xFFF0)
+        for reg, val in regs.items():
+            self.w(reg, val)
+        if interrupt:
+            self.push(0x0202)
+        self.push(STOP[0])
+        self.push(STOP[1])
+        self.w(UC_X86_REG_CS, seg)
+        self.mu.emu_start(lin(seg, off), lin(*STOP), count=500000)
+        ok = (self.r(UC_X86_REG_CS), self.r(UC_X86_REG_IP)) == STOP
+        if not ok:
+            raise RuntimeError("did not return to the stop address")
+
+    def deliver(self, frame, handle):
+        """Deliver a frame the way a packet driver does (two upcalls)."""
+        t, seg, off, _ = self.handles[handle]
+        self.call_far(seg, off, {UC_X86_REG_AX: 0, UC_X86_REG_BX: handle, UC_X86_REG_CX: len(frame),
+                                 UC_X86_REG_DS: 0, UC_X86_REG_ES: 0x1234, UC_X86_REG_DI: 0x5678})
+        es, di = self.r(UC_X86_REG_ES), self.r(UC_X86_REG_DI)
+        if es == 0 and di == 0:
+            return False
+        self.mu.mem_write(lin(es, di), frame)
+        self.call_far(seg, off, {UC_X86_REG_AX: 1, UC_X86_REG_BX: handle, UC_X86_REG_CX: len(frame),
+                                 UC_X86_REG_DS: es, UC_X86_REG_SI: di})
+        return True
+
+    TICK_REGS = {UC_X86_REG_AX: 0x1111, UC_X86_REG_BX: 0x2222, UC_X86_REG_CX: 0x3333,
+                 UC_X86_REG_DX: 0x6666, UC_X86_REG_SI: 0x7777, UC_X86_REG_DI: 0x8888,
+                 UC_X86_REG_BP: 0x9999, UC_X86_REG_DS: 0x4444, UC_X86_REG_ES: 0x5555}
+
+    def tick(self):
+        seg, off = self.vectors[0x08]
+        self.call_far(seg, off, dict(self.TICK_REGS), interrupt=True)
+        self.tick_regs_ok = all(self.r(reg) == val for reg, val in self.TICK_REGS.items()) \
+            and self.r(UC_X86_REG_SS) == 0x3000 and self.r(UC_X86_REG_SP) == 0xFFF0
+
+
+# --- frame builders -------------------------------------------------------------
+def csum(b):
+    if len(b) % 2:
+        b += b"\0"
+    s = sum(struct.unpack("!%dH" % (len(b) // 2), b))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return (~s) & 0xFFFF
+
+
+def eth(dst, src, typ, payload):
+    return dst + src + struct.pack("!H", typ) + payload
+
+
+def arp_request(target_ip):
+    a = struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1) + PCMAC + PCIP + b"\0" * 6 + target_ip
+    return eth(b"\xff" * 6, PCMAC, 0x0806, a + b"\0" * 18)
+
+
+def udp_frame(payload, dst_ip=AGIP, dst_mac=MYMAC, dport=6510, sport=40000, frag=0):
+    udp = struct.pack("!HHHH", sport, dport, 8 + len(payload), 0) + payload
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 1, frag, 64, 17, 0, PCIP, dst_ip)
+    ip = ip[:10] + struct.pack("!H", csum(ip)) + ip[12:]
+    f = eth(dst_mac, PCMAC, 0x0800, ip + udp)
+    if len(f) < 60:
+        f += b"\0" * (60 - len(f))
+    return f
+
+
+def req(op, seq, args=b""):
+    return b"ED" + bytes([1, op]) + struct.pack("<H", seq) + args
+
+
+def parse_reply(frame):
+    """Returns (ok, header fields, data) for a UDP reply frame from the agent."""
+    if frame[0:6] != PCMAC or frame[6:12] != MYMAC or frame[12:14] != b"\x08\x00":
+        return None
+    ip = frame[14:34]
+    if csum(ip) != 0:
+        return None
+    total = struct.unpack("!H", ip[2:4])[0]
+    if ip[9] != 17 or ip[12:16] != AGIP or ip[16:20] != PCIP:
+        return None
+    sport, dport, ulen, _ = struct.unpack("!HHHH", frame[34:42])
+    if sport != 6510 or dport != 40000 or ulen != total - 20:
+        return None
+    p = frame[42:42 + ulen - 8]
+    if p[:3] != b"ED\x01":
+        return None
+    return p[3], struct.unpack("<H", p[4:6])[0], p[6], p[7:]
+
+
+def main():
+    cfg = b"# mTCP\r\nPACKETINT 0x60\r\nipaddr 192.168.1.50\r\nNETMASK 255.255.255.0\r\nHOSTNAME retro486\r\n"
+    m = Machine(cfg)
+    code = m.run_com(PROG_SEG, b"")
+    out = m.out.decode("latin-1")
+    print(out)
+    check("install: stays resident (AH=31h)", m.resident is not None and code == 0)
+    check("install: resident size below 5 KB", m.resident is not None and m.resident * 16 < 5 * 1024)
+    check("install: IP, port, name, INT from MTCP.CFG in the message",
+          "192.168.1.50 UDP port 6510, name RETRO486, packet driver INT 60h" in out)
+    check("install: INT 08h and 2Fh hooked", m.vectors[0x08][0] == PROG_SEG and m.vectors[0x2F][0] == PROG_SEG)
+    types = sorted(v[0] for v in m.handles.values())
+    check("install: IP and ARP types registered", types == [b"\x08\x00", b"\x08\x06"])
+    check("install: environment freed", ENV_SEG in m.freed)
+    h_ip = [h for h, v in m.handles.items() if v[0] == b"\x08\x00"][0]
+    h_arp = [h for h, v in m.handles.items() if v[0] == b"\x08\x06"][0]
+
+    # ARP
+    m.sent.clear()
+    check("ARP: frame accepted", m.deliver(arp_request(AGIP), h_arp))
+    m.tick()
+    ok = len(m.sent) == 1
+    if ok:
+        f = m.sent[0]
+        ok = (len(f) == 60 and f[0:6] == PCMAC and f[6:12] == MYMAC and f[12:14] == b"\x08\x06"
+              and f[20:22] == b"\x00\x02" and f[22:28] == MYMAC and f[28:32] == AGIP
+              and f[32:38] == PCMAC and f[38:42] == PCIP)
+    check("ARP: correct reply", ok)
+    m.sent.clear()
+    m.deliver(arp_request(bytes([192, 168, 1, 99])), h_arp)
+    m.tick()
+    check("ARP: request for another address ignored", len(m.sent) == 0)
+
+    # HELLO, unicast
+    m.sent.clear()
+    m.deliver(udp_frame(req(1, 7)), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    ok = rep is not None and rep[0] == 0x81 and rep[1] == 7 and rep[2] == 0
+    if ok:
+        d = rep[3]
+        ok = d[0] == 1 and d[1] == 0 and d[2] == 1 and d[3] == 6 and d[4] == 22 and d[12:13] == b"\x08" \
+            and d[13:21] == b"RETRO486"
+    check("HELLO: reply with version, DOS 6.22 and name", ok)
+
+    # HELLO, broadcast (discovery)
+    m.sent.clear()
+    m.deliver(udp_frame(req(1, 8), dst_ip=b"\xff" * 4, dst_mac=b"\xff" * 6), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("HELLO: broadcast answered (discovery)", rep is not None and rep[1] == 8)
+
+    # VIDEO
+    m.sent.clear()
+    m.deliver(udp_frame(req(2, 9)), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    ok = rep is not None and rep[0] == 0x82
+    if ok:
+        mode, cols, rows, psize, poff, page, cur, crtc, shape = struct.unpack("<BHBHHBHHH", rep[3][:15])
+        ok = (mode, cols, rows, psize, page, cur, crtc) == (3, 80, 24, 4000, 0, 0x0705, 0x3D4)
+    check("VIDEO: mode 3, 80x25, cursor, CRTC 3D4h", ok)
+
+    # PEEK the screen
+    text = b"".join(bytes([c, 0x07]) for c in b"C:\\>DIR" + b" " * 73)
+    m.mu.mem_write(lin(0xB800, 0), text)
+    m.sent.clear()
+    m.deliver(udp_frame(req(3, 10, struct.pack("<HHH", 0xB800, 0, 160))), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    ok = rep is not None and rep[2] == 0 and rep[3][:6] == struct.pack("<HHH", 0xB800, 0, 160) and rep[3][6:] == text
+    check("PEEK: first screen row read back", ok)
+    m.sent.clear()
+    m.deliver(udp_frame(req(3, 11, struct.pack("<HHH", 0xB800, 0, 1400))), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("PEEK: 1400 bytes in one reply", rep is not None and rep[2] == 0 and len(rep[3]) == 1406
+          and len(m.sent[0]) == 42 + 7 + 1406)
+    m.sent.clear()
+    m.deliver(udp_frame(req(3, 12, struct.pack("<HHH", 0xB800, 0, 1401))), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("PEEK: 1401 bytes refused (status 2)", rep is not None and rep[2] == 2 and rep[3] == b"")
+    m.sent.clear()
+    m.deliver(udp_frame(req(3, 13, b"\x00\xb8")), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("PEEK: short arguments refused (status 2)", rep is not None and rep[2] == 2)
+
+    # KEYS
+    keys = [0x2064, 0x1769, 0x1372, 0x1C0D]     # d i r Enter
+    m.sent.clear()
+    m.deliver(udp_frame(req(4, 14, bytes([len(keys)]) + b"".join(struct.pack("<H", k) for k in keys))), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    head, tail = struct.unpack("<HH", m.mem(0x40, 0x1A, 4))
+    buf = struct.unpack("<4H", m.mem(0x40, 0x1E, 8))
+    check("KEYS: 4 keys stored in the BIOS buffer", rep is not None and rep[3] == b"\x04"
+          and head == 0x1E and tail == 0x26 and list(buf) == keys)
+    many = [0x1E61] * 20
+    m.sent.clear()
+    m.deliver(udp_frame(req(4, 15, bytes([20]) + b"".join(struct.pack("<H", k) for k in many))), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("KEYS: full buffer stops at 15 keys in total (11 more)", rep is not None and rep[3] == bytes([11]))
+    # XT BIOS: buffer pointers at 80h are garbage
+    m.mu.mem_write(lin(0x40, 0x1A), struct.pack("<HH", 0x1E, 0x1E))
+    m.mu.mem_write(lin(0x40, 0x80), struct.pack("<HH", 0, 0))
+    m.sent.clear()
+    m.deliver(udp_frame(req(4, 16, b"\x01" + struct.pack("<H", 0x1C0D))), h_ip)
+    m.tick()
+    check("KEYS: XT BIOS without buffer pointers uses 1Eh-3Eh",
+          struct.unpack("<HH", m.mem(0x40, 0x1A, 4)) == (0x1E, 0x20) and m.mem(0x40, 0x1E, 2) == b"\x0d\x1c")
+
+    # unknown operation, ignored frames
+    m.sent.clear()
+    m.deliver(udp_frame(req(0x55, 17)), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("unknown operation answered with status 1", rep is not None and rep[0] == 0xD5 and rep[2] == 1)
+    for what, frame in (("other UDP port", udp_frame(req(1, 1), dport=53)),
+                        ("other IP address", udp_frame(req(1, 1), dst_ip=bytes([192, 168, 1, 51]))),
+                        ("fragment", udp_frame(req(1, 1), frag=0x2000)),
+                        ("wrong magic", udp_frame(b"XX\x01\x01\x00\x00")),
+                        ("wrong protocol version", udp_frame(b"ED\x02\x01\x00\x00"))):
+        m.sent.clear()
+        m.deliver(frame, h_ip)
+        m.tick()
+        check("ignored: " + what, len(m.sent) == 0)
+
+    # timer must not process inside another interrupt
+    m.sent.clear()
+    m.deliver(udp_frame(req(1, 20)), h_ip)
+    m.pic_isr = 0x20                       # IRQ 5 (network card) in service
+    m.tick()
+    check("timer: waits while another IRQ is in service", len(m.sent) == 0)
+    check("upcall: second frame dropped while one is waiting", not m.deliver(udp_frame(req(1, 21)), h_ip))
+    m.pic_isr = 0
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("timer: processes it on the next tick", rep is not None and rep[1] == 20)
+    check("timer: all registers and the stack of the program kept", m.tick_regs_ok)
+
+    # installation check handler itself
+    seg, off = m.vectors[0x2F]
+    m.call_far(seg, off, {UC_X86_REG_AX: 0xE700, UC_X86_REG_BX: 0}, interrupt=True)
+    check("INT 2Fh: installation check answers",
+          m.r(UC_X86_REG_AX) & 0xFF == 0xFF and m.r(UC_X86_REG_BX) == 0x4144 and m.r(UC_X86_REG_ES) == PROG_SEG)
+
+    # second copy refuses; /U removes
+    m.installed_seg = PROG_SEG
+    code = m.run_com(0x2000, b"")
+    check("second copy refuses to install", code == 1 and "already installed" in m.out.decode("latin-1"))
+    m.freed.clear()
+    code = m.run_com(0x2000, b" /u")
+    check("/U: exits with 0", code == 0 and "removed" in m.out.decode("latin-1"))
+    check("/U: INT 08h and 2Fh restored", m.vectors[0x08] == IRET08 and m.vectors[0x2F] == IRET2F)
+    check("/U: both handles released", sorted(m.released) == sorted([h_ip, h_arp]))
+    check("/U: resident memory freed", PROG_SEG in m.freed)
+
+    # command line options, no config file
+    m2 = Machine(None)
+    code = m2.run_com(PROG_SEG, b" /ip:10.0.0.7 /name:xt /port:7000")
+    out = m2.out.decode("latin-1")
+    check("options: /IP /NAME /PORT used", code == 0 and "10.0.0.7 UDP port 7000, name XT," in out)
+    m3 = Machine(None)
+    code = m3.run_com(PROG_SEG, b"")
+    check("no IP anywhere: clear error", code == 1 and "No IP address" in m3.out.decode("latin-1"))
+    m4 = Machine(None)
+    m4.set_vec(0x60, (BIOS_SEG, 0x0260))
+    code = m4.run_com(PROG_SEG, b" /ip:10.0.0.7")
+    check("no packet driver: clear error", code == 1 and "No packet driver" in m4.out.decode("latin-1"))
+    m5 = Machine(None)
+    code = m5.run_com(PROG_SEG, b" /bogus")
+    check("bad option: usage shown", code == 1 and "Usage" in m5.out.decode("latin-1"))
+
+    print("\n%d failure(s)" % failures)
+    return failures
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        COM = sys.argv[1]
+    sys.exit(main())

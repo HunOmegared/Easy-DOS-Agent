@@ -1,0 +1,323 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeAgent behaves like EDA.COM: memory, BIOS keyboard buffer (15 keys),
+// optional packet loss.
+type fakeAgent struct {
+	conn    *net.UDPConn
+	mu      sync.Mutex
+	mem     []byte
+	keys    []uint16
+	dropOdd bool // drop every other request (packet loss)
+	n       int
+	status  byte // status of the reply being built (serve goroutine only)
+}
+
+func newFakeAgent(t *testing.T) *fakeAgent {
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeAgent{conn: c, mem: make([]byte, 1<<20)}
+	// BIOS data area: mode 3, 80 columns, 25 rows, cursor row 1 col 4
+	f.mem[0x449] = 3
+	binary.LittleEndian.PutUint16(f.mem[0x44A:], 80)
+	f.mem[0x484] = 24
+	binary.LittleEndian.PutUint16(f.mem[0x463:], 0x3D4)
+	f.mem[0x450], f.mem[0x451] = 4, 1
+	f.text(0, "C:\\>ver")
+	f.text(1, "C:\\>")
+	f.text(24, "╔═ end")
+	go f.serve()
+	t.Cleanup(func() { c.Close() })
+	return f
+}
+
+func (f *fakeAgent) text(row int, s string) {
+	col := 0
+	for _, r := range s {
+		var c byte = '?'
+		for i, x := range cp437table {
+			if x == r && i >= 0x20 {
+				c = byte(i)
+				break
+			}
+		}
+		if r < 0x7F {
+			c = byte(r)
+		}
+		o := 0xB8000 + (row*80+col)*2
+		f.mem[o], f.mem[o+1] = c, 7
+		col++
+	}
+}
+
+func (f *fakeAgent) addr() *net.UDPAddr { return f.conn.LocalAddr().(*net.UDPAddr) }
+
+func (f *fakeAgent) serve() {
+	buf := make([]byte, 2048)
+	for {
+		n, from, err := f.conn.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		f.mu.Lock()
+		f.n++
+		drop := f.dropOdd && f.n%2 == 1
+		f.mu.Unlock()
+		if drop {
+			continue
+		}
+		p := buf[:n]
+		if n < 6 || p[0] != 'E' || p[1] != 'D' || p[2] != 1 {
+			continue
+		}
+		op, args := p[3], p[6:]
+		out := append([]byte{'E', 'D', 1, op | 0x80, p[4], p[5], 0}, f.handle(op, args)...)
+		if f.status != 0 {
+			out[6] = f.status
+			out = out[:7]
+			f.status = 0
+		}
+		f.conn.WriteToUDP(out, from)
+	}
+}
+
+func (f *fakeAgent) handle(op byte, a []byte) []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch op {
+	case opHello:
+		d := []byte{1, 0, 1, 6, 22, 0, 0, 0, 0, 0, 0, 0}
+		return append(append(d, 4), "FAKE"...)
+	case opVideo:
+		m := f.mem[0x400:]
+		d := []byte{m[0x49]}
+		d = append(d, m[0x4A], m[0x4B], m[0x84], m[0x4C], m[0x4D], m[0x4E], m[0x4F], 0, m[0x50], m[0x51])
+		return append(d, m[0x63], m[0x64], 7, 6)
+	case opPeek:
+		if len(a) < 6 {
+			f.status = 2
+			return nil
+		}
+		seg, off, n := binary.LittleEndian.Uint16(a), binary.LittleEndian.Uint16(a[2:]), int(binary.LittleEndian.Uint16(a[4:]))
+		if n > maxPeek {
+			f.status = 2
+			return nil
+		}
+		lin := int(seg)<<4 + int(off)
+		return append(append([]byte{}, a[:6]...), f.mem[lin:lin+n]...)
+	case opKeys:
+		cnt := int(a[0])
+		stored := 0
+		for i := 0; i < cnt && len(f.keys) < 15; i++ {
+			f.keys = append(f.keys, binary.LittleEndian.Uint16(a[1+2*i:]))
+			stored++
+		}
+		return []byte{byte(stored)}
+	}
+	f.status = 1
+	return nil
+}
+
+func (f *fakeAgent) readKeys(n int) []uint16 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n > len(f.keys) {
+		n = len(f.keys)
+	}
+	k := f.keys[:n]
+	f.keys = append([]uint16{}, f.keys[n:]...)
+	return k
+}
+
+func TestHelloVideoScreen(t *testing.T) {
+	f := newFakeAgent(t)
+	a := NewAgent(f.addr())
+	defer a.Close()
+	h, err := a.Hello()
+	if err != nil || h.Name != "FAKE" || h.DOSMajor != 6 || h.DOSMinor != 22 {
+		t.Fatalf("hello: %+v %v", h, err)
+	}
+	sc, err := a.ReadScreen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sc.Lines) != 25 || sc.Lines[0] != "C:\\>ver" || sc.Lines[1] != "C:\\>" || sc.Lines[24] != "╔═ end" {
+		t.Fatalf("screen lines: %q", sc.Lines)
+	}
+	if !strings.Contains(sc.String(), "cursor at row 2 column 5") {
+		t.Fatalf("header: %s", sc.String())
+	}
+}
+
+func TestPeekChunksAndLoss(t *testing.T) {
+	f := newFakeAgent(t)
+	f.dropOdd = true
+	for i := 0; i < 5000; i++ {
+		f.mem[0x20000+i] = byte(i * 7)
+	}
+	a := NewAgent(f.addr())
+	a.Timeout = 50 * time.Millisecond
+	defer a.Close()
+	d, err := a.Peek(0x2000, 0, 5000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(d, f.mem[0x20000:0x20000+5000]) {
+		t.Fatal("peek data differs")
+	}
+}
+
+func TestKeysWaitForBuffer(t *testing.T) {
+	f := newFakeAgent(t)
+	a := NewAgent(f.addr())
+	defer a.Close()
+	keys, err := ParseKeys("echo hello world, this is long{ENTER}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []uint16
+	done := make(chan struct{})
+	go func() { // the DOS program reads keys slowly
+		for len(got) < len(keys) {
+			time.Sleep(20 * time.Millisecond)
+			got = append(got, f.readKeys(3)...)
+		}
+		close(done)
+	}()
+	if err := a.SendKeys(keys); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if len(got) != len(keys) {
+		t.Fatalf("got %d keys, want %d", len(got), len(keys))
+	}
+	for i := range keys {
+		if got[i] != keys[i] {
+			t.Fatalf("key %d: %04X want %04X", i, got[i], keys[i])
+		}
+	}
+}
+
+func TestParseKeys(t *testing.T) {
+	k, err := ParseKeys("dA1!{enter}{F10}{ctrl+c}{alt+x}{{}}\n{alt+1}{ALT+0}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []uint16{0x2064, 0x1E41, 0x0231, 0x0221, 0x1C0D, 0x4400, 0x2E03, 0x2D00, 0x1A7B, 0x1B7D, 0x1C0D, 0x7800, 0x8100}
+	if len(k) != len(want) {
+		t.Fatalf("got %d keys %04X", len(k), k)
+	}
+	for i := range want {
+		if k[i] != want[i] {
+			t.Fatalf("key %d: %04X want %04X", i, k[i], want[i])
+		}
+	}
+	for _, bad := range []string{"{NOPE}", "{ENTER", "ő"} {
+		if _, err := ParseKeys(bad); err == nil {
+			t.Fatalf("%q should fail", bad)
+		}
+	}
+}
+
+func TestDiscoveryAndSelector(t *testing.T) {
+	f := newFakeAgent(t)
+	targets := []*net.UDPAddr{f.addr()}
+	s := &Selector{Port: f.addr().Port, Targets: targets, Wait: 300 * time.Millisecond}
+	defer s.Close()
+	a, err := s.Get("")
+	if err != nil || a.Addr.Port != f.addr().Port {
+		t.Fatalf("only agent: %v %v", a, err)
+	}
+	if _, err := s.Get("fake"); err != nil {
+		t.Fatalf("by name: %v", err)
+	}
+	if _, err := s.Get("OTHER"); err == nil || !strings.Contains(err.Error(), "FAKE") {
+		t.Fatalf("unknown name: %v", err)
+	}
+	s2 := &Selector{Port: 1, Targets: []*net.UDPAddr{{IP: net.IPv4(127, 0, 0, 1), Port: 1}}, Wait: 200 * time.Millisecond}
+	if _, err := s2.Get(""); err == nil || !strings.Contains(err.Error(), "no DOS agent") {
+		t.Fatalf("nobody: %v", err)
+	}
+}
+
+func TestMCP(t *testing.T) {
+	f := newFakeAgent(t)
+	s := &Selector{Port: f.addr().Port, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	in := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"dos_screen","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"dos_type","arguments":{"text":"dir{ENTER}","wait_ms":0}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"dos_peek","arguments":{"address":"zzz"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"nope"}`,
+	}, "\n") + "\n"
+	var out, logs bytes.Buffer
+	if err := serveMCP(s, strings.NewReader(in), &out, &logs); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("want 6 responses (no reply to the notification), got %d:\n%s", len(lines), out.String())
+	}
+	var r []map[string]any
+	for _, l := range lines {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatal(err)
+		}
+		r = append(r, m)
+	}
+	res := func(i int) map[string]any { return r[i]["result"].(map[string]any) }
+	if res(0)["protocolVersion"] != "2024-11-05" {
+		t.Fatalf("initialize: %v", r[0])
+	}
+	if n := len(res(1)["tools"].([]any)); n != len(tools) {
+		t.Fatalf("tools/list: %d tools", n)
+	}
+	text := func(i int) string {
+		return res(i)["content"].([]any)[0].(map[string]any)["text"].(string)
+	}
+	if !strings.Contains(text(2), "C:\\>ver") {
+		t.Fatalf("dos_screen: %s", text(2))
+	}
+	if text(3) != "Typed 4 keys." || len(f.readKeys(10)) != 4 {
+		t.Fatalf("dos_type: %s", text(3))
+	}
+	if res(4)["isError"] != true || !strings.Contains(text(4), "segment:offset") {
+		t.Fatalf("dos_peek error: %v", r[4])
+	}
+	if r[5]["error"].(map[string]any)["code"].(float64) != -32601 {
+		t.Fatalf("unknown method: %v", r[5])
+	}
+}
+
+func TestCLI(t *testing.T) {
+	f := newFakeAgent(t)
+	var out, errb bytes.Buffer
+	code := run([]string{"-agent", f.addr().String(), "screen"}, nil, &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), "C:\\>ver") {
+		t.Fatalf("screen: %d %s %s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	code = run([]string{"-agent", f.addr().String(), "peek", "0040:0049", "2"}, nil, &out, &errb)
+	if code != 0 || !strings.Contains(out.String(), "03 50") {
+		t.Fatalf("peek: %d %s", code, out.String())
+	}
+	if run([]string{"bogus"}, nil, &out, &errb) != 2 {
+		t.Fatal("bogus command should give 2")
+	}
+}
