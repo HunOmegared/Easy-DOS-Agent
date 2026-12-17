@@ -39,7 +39,7 @@ entered twice.
   keys into the BIOS buffer, reading the BIOS data area. This is what version
   0.1 does.
 * **Needs DOS** (files): only from INT 28h (DOS waiting at the prompt) or when
-  the InDOS and critical error flags are clear. Planned.
+  the InDOS and critical error flags are clear and no INT 13h call runs.
 
 ### Configuration
 
@@ -77,8 +77,10 @@ releases the machine.
    through the BIOS buffer, and (AT and newer) through the 8042 keyboard
    controller (command D2h), so menus and games with their own keyboard
    handler get them too.
-3. **Files**: read, write, list through INT 28h / InDOS; backups of
-   `CONFIG.SYS` and `AUTOEXEC.BAT`; `EDA /RESUME` after a restart.
+3. **Files** (done): list, read, write, delete, mkdir through INT 28h /
+   InDOS; the host saves the old version of every changed or deleted file on
+   the PC and reads each written file back. Next: `EDA /RESUME` after a
+   restart and a `RESTORE.BAT` on the DOS side.
 4. **More**: graphics screenshots (13h first, then CGA, EGA/VGA planar,
    VESA), `HOLD` (freeze the program), memory watch and search, ports.
 5. **Serial transport** for machines without a network card.

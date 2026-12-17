@@ -11,6 +11,10 @@
   10.0.2.x address (SLiRP, host 10.0.2.2); the own address is refused.
 * The mTCP file is found through `MTCPCFG` (and `MTCP_CFG`), read up to 32000 bytes.
 * Packet driver calls keep DS and ES (`driver_info` returns DS:SI).
+* Files: list, read, write, delete, mkdir (DOS 3.10+), run only when DOS is
+  safe to call (InDOS, critical error flag, INT 13h, INT 28h at the prompt);
+  host tools and commands `ls`, `cat`, `get`, `put`, `rm`, `mkdir`, with a copy
+  of every changed or deleted file saved on the PC and a read-back check.
 * `SCAN`: keys through the 8042 keyboard controller (D2h), so menus and games
   with their own INT 9 handler get them; `edahost type` uses it when the
   machine has a controller, `typebios` and `/KBD:BIOS` keep the BIOS buffer.

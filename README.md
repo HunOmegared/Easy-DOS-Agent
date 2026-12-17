@@ -10,8 +10,8 @@ to people through the command line.
 It costs nothing: the network card already in the machine, a free packet
 driver, and the AI app you already use. No API key and no extra hardware.
 
-> Status: **0.1, early**. Screen reading and typing work; file transfer and
-> graphics screens are planned (see [docs/DESIGN.md](docs/DESIGN.md)). Tested in
+> Status: **0.1, early**. Screen reading, typing and files work; graphics
+> screens are planned (see [docs/DESIGN.md](docs/DESIGN.md)). Tested in
 > 86Box 6.0 (486, MS-DOS 6.22, NE2000, SLiRP networking with call-home mode)
 > with the command line and with Claude Desktop over MCP (screen reading, and
 > typing through the keyboard controller, including the menus of MS-DOS EDIT),
@@ -68,6 +68,12 @@ edahost screen                       print the text screen
 edahost type "dir /w{ENTER}"         type on the DOS keyboard
 edahost typebios "dir{ENTER}"        type through the BIOS buffer only
 edahost peek 0040:0000 64            hex dump of DOS memory
+edahost ls C:\                       list a directory
+edahost cat C:\CONFIG.SYS            show a file
+edahost put SB16.ZIP C:\SB16.ZIP     copy a file to DOS (old one backed up on the PC)
+edahost get C:\AUTOEXEC.BAT a.bat    copy a file from DOS
+edahost rm C:\OLD.TXT                delete (backed up on the PC first)
+edahost mkdir C:\GAMES               create a directory
 edahost -agent RETRO486 screen       pick a machine by name (or IP address)
 ```
 
@@ -102,7 +108,14 @@ let the AI pick one with the `agent` argument of each tool. Claude Code:
 (Codex, Cursor, VS Code, LM Studio...) have a similar setting for stdio MCP
 servers.
 
-Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_type`, `dos_peek`.
+Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_type`, `dos_peek`,
+`dos_list_dir`, `dos_read_file`, `dos_write_file`, `dos_delete_file`,
+`dos_make_dir`, `dos_copy_to_dos`, `dos_copy_from_dos`.
+
+Before a DOS file is changed or deleted, `edahost` saves the old version on
+the PC (`%AppData%\EasyDOSAgent\backups\<machine>\<date_time>\`, or the
+folder given with `-backups`), and every written file is read back and
+compared. File operations need DOS 3.10 or newer.
 
 Windows may ask once whether `edahost` may use the network: allow it for
 private networks.

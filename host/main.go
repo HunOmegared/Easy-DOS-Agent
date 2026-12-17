@@ -29,6 +29,12 @@ Commands:
   type "text{ENTER}"       type on the DOS keyboard (keyboard controller if there is one)
   typebios "text"          type through the BIOS keyboard buffer only
   peek SEG:OFF [length]    hex dump of DOS memory
+  ls C:\DIR                list a directory
+  cat C:\FILE.TXT          show a file
+  get C:\FILE local        copy a file from DOS to this PC
+  put local C:\FILE        copy a file from this PC to DOS (old one backed up)
+  rm C:\FILE               delete a file (backed up first)
+  mkdir C:\DIR             create a directory
   mcp                      run as an MCP server on stdin/stdout (for AI agents)
 
 Options:
@@ -43,6 +49,7 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	agent := fs.String("agent", "", "DOS machine to use: name or IP address[:port] (default: the only one found)")
 	port := fs.Int("port", defaultPort, "UDP port of the agents")
+	backups := fs.String("backups", "", "folder for copies of changed DOS files (default: %AppData%\\EasyDOSAgent\\backups)")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, usageText, hostVersion)
 		fs.PrintDefaults()
@@ -55,6 +62,9 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fs.Usage()
 		return 2
+	}
+	if *backups != "" {
+		BackupDir = *backups
 	}
 	sel := &Selector{Port: *port, Fixed: *agent, Wait: 1500 * time.Millisecond}
 	defer sel.Close()
@@ -95,6 +105,28 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if len(args) > 2 {
 			toolArgs["length"] = args[2]
 		}
+	case "ls", "cat", "rm", "mkdir":
+		if len(args) != 2 {
+			fmt.Fprintf(stderr, "usage: edahost %s C:\\PATH\n", args[0])
+			return 2
+		}
+		name = map[string]string{"ls": "dos_list_dir", "cat": "dos_read_file", "rm": "dos_delete_file",
+			"mkdir": "dos_make_dir"}[args[0]]
+		toolArgs["path"] = args[1]
+	case "get":
+		if len(args) != 3 {
+			fmt.Fprintln(stderr, "usage: edahost get C:\\DOS\\FILE localfile")
+			return 2
+		}
+		name = "dos_copy_from_dos"
+		toolArgs["path"], toolArgs["local_path"] = args[1], args[2]
+	case "put":
+		if len(args) != 3 {
+			fmt.Fprintln(stderr, "usage: edahost put localfile C:\\DOS\\FILE")
+			return 2
+		}
+		name = "dos_copy_to_dos"
+		toolArgs["local_path"], toolArgs["path"] = args[1], args[2]
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n", args[0])
 		fs.Usage()

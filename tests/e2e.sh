@@ -21,6 +21,17 @@ $E screen | grep -q "^C:\\\\>echo through the BIOS buffer$" || { echo "lan typeb
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"dos_info","arguments":{}}}' \
   | $E mcp 2>/dev/null | grep -q '"id":2,"result":{"content":\[{"text":"BRIDGE' || { echo "lan mcp FAIL"; fail=1; }
+# files through the real TSR (fake DOS file system in the emulator)
+E="$E -backups /tmp/eda-e2e-backups"
+rm -rf /tmp/eda-e2e-backups /tmp/eda-e2e-back.bin
+$E ls 'C:\\' | grep -q "CONFIG.SYS" || { echo "lan ls FAIL"; fail=1; }
+$E cat 'C:\\CONFIG.SYS' | grep -q "^BUFFERS=20$" || { echo "lan cat FAIL"; fail=1; }
+head -c 5000 /dev/urandom > /tmp/eda-e2e.bin
+$E put /tmp/eda-e2e.bin 'C:\\EDA\\TEST.BIN' | grep -q "Wrote C:\\\\EDA\\\\TEST.BIN (5000 bytes, checked)" || { echo "lan put FAIL"; fail=1; }
+$E put /tmp/eda-e2e.bin 'C:\\EDA\\TEST.BIN' | grep -q "old version is saved" || { echo "lan put backup FAIL"; fail=1; }
+$E get 'C:\\EDA\\TEST.BIN' /tmp/eda-e2e-back.bin >/dev/null && cmp -s /tmp/eda-e2e.bin /tmp/eda-e2e-back.bin || { echo "lan get FAIL"; fail=1; }
+$E rm 'C:\\EDA\\TEST.BIN' | grep -q "Deleted" || { echo "lan rm FAIL"; fail=1; }
+$E cat 'C:\\EDA\\TEST.BIN' 2>&1 | grep -q "file not found" || { echo "lan rm check FAIL"; fail=1; }
 kill $BR
 
 python3 "$HERE/agent/bridge.py" nat 6613 > /tmp/eda-bridge-nat.log 2>&1 &

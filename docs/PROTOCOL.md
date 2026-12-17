@@ -27,7 +27,7 @@ All numbers inside the payload are **little endian** (as in DOS memory).
 | 2 | 1 | protocol version, 1 |
 | 3 | 1 | operation + 80h |
 | 4 | 2 | sequence number of the request |
-| 6 | 1 | status: 0 = OK, 1 = unknown operation, 2 = bad arguments, 3 = no keyboard controller |
+| 6 | 1 | status: 0 = OK, 1 = unknown operation, 2 = bad arguments, 3 = no keyboard controller, 4 = DOS stayed busy, 5 = DOS error (data: the error code, 1 byte), 6 = DOS older than 3.10 |
 | 7 | n | data (empty when the status is not 0) |
 
 Frames that are not for the agent (other port, other address, IP fragments,
@@ -63,7 +63,7 @@ No arguments. Data:
 | 2 | 1 | agent minor version |
 | 3 | 1 | DOS major version |
 | 4 | 1 | DOS minor version |
-| 5 | 1 | flags: bit 0 = call-home mode, bit 1 = `SCAN` available (AT keyboard controller) |
+| 5 | 1 | flags: bit 0 = call-home mode, bit 1 = `SCAN` available (AT keyboard controller), bit 2 = file operations (DOS 3.10+) |
 | 6 | 2 | frames received |
 | 8 | 2 | frames dropped (busy or too long) |
 | 10 | 2 | frames sent |
@@ -116,8 +116,31 @@ raises IRQ 1 like a real key, so programs with their own keyboard handler
 (menus, games) see it too. Only on AT-class machines (BIOS model byte not
 FFh, FEh, FDh or FBh) and not with `/KBD:BIOS`; otherwise status 3.
 
+### File operations (7-11)
+
+File operations call DOS, which is not re-entrant, so the agent runs them only
+when it is safe: from the timer when the InDOS flag and the critical error
+flag are 0 and no INT 13h call is running, or from INT 28h (DOS waiting for a
+key at the prompt; InDOS may be 1 there). Until then the request waits; after
+about 5 seconds the answer is status 4. While working the agent uses its own
+PSP, DTA and INT 23h/24h handlers (a critical error fails the call) and puts
+the program's back afterwards. Every request opens, works and closes, so the
+operations are stateless and safe to repeat. Paths are 0-terminated, at most
+128 bytes, and should be absolute (`C:\DIR\FILE.EXT`).
+
+| Op | Arguments | Data |
+| --- | --- | --- |
+| 7 LIST | skip (2), attributes (1), pattern | count n (1), more (1), n entries of 22 bytes: attribute (1), time (2), date (2), size (4), name (13, 0-padded) |
+| 8 READ | offset (4), length (2, at most 1400), path | offset (4), file size (4), count (2), bytes |
+| 9 WRITE | offset (4), flags (1: bit 0 = create new), length (2), bytes, path | bytes written (2) |
+| 10 DELETE | path | - |
+| 11 MKDIR | path | - |
+
+LIST returns at most 60 entries; when `more` is 1 the host asks again with
+`skip` set to the number it already has.
+
 ## Planned
 
-`SCREEN` for graphics modes, file reading and writing (through INT 28h and the
-InDOS flag), `HOLD`, `POKE` and port access. A new operation never changes an
+`SCREEN` for graphics modes, `HOLD`, `POKE`, port access, a message channel
+between the DOS user and the AI. A new operation never changes an
 old one; an older agent answers status 1 to operations it does not know.

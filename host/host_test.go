@@ -5,6 +5,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +26,8 @@ type fakeAgent struct {
 	status  byte // status of the reply being built (serve goroutine only)
 	kbc     bool // pretend to have a keyboard controller (SCAN)
 	scans   []byte
+	files   map[string][]byte // nil = no file operations
+	dirs    map[string]bool
 }
 
 func newFakeAgent(t *testing.T) *fakeAgent {
@@ -88,7 +93,9 @@ func (f *fakeAgent) serve() {
 		out := append([]byte{'E', 'D', 1, op | 0x80, p[4], p[5], 0}, f.handle(op, args)...)
 		if f.status != 0 {
 			out[6] = f.status
-			out = out[:7]
+			if f.status != 5 { // a DOS error keeps its code
+				out = out[:7]
+			}
 			f.status = 0
 		}
 		f.conn.WriteToUDP(out, from)
@@ -103,6 +110,9 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 		var flags byte
 		if f.kbc {
 			flags = flagKBC
+		}
+		if f.files != nil {
+			flags |= flagFiles
 		}
 		d := []byte{1, 0, 1, 6, 22, flags, 0, 0, 0, 0, 0, 0}
 		return append(append(d, 4), "FAKE"...)
@@ -135,6 +145,8 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 		}
 		f.scans = append(f.scans, a[1:1+take]...)
 		return []byte{byte(take), 127}
+	case opList, opRead, opWrite, opDelete, opMkdir:
+		return f.fileOp(op, a)
 	case opKeys:
 		cnt := int(a[0])
 		stored := 0
@@ -446,5 +458,189 @@ func TestTypeMethodAuto(t *testing.T) {
 	if _, err := findTool("dos_type").Run(s2, map[string]any{"text": "x", "wait_ms": 0.0, "method": "keyboard"}); err == nil ||
 		!strings.Contains(err.Error(), "keyboard controller") {
 		t.Fatalf("keyboard without controller: %v", err)
+	}
+}
+
+func cstr(b []byte) string { return string(bytes.SplitN(b, []byte{0}, 2)[0]) }
+
+func (f *fakeAgent) dosErr(code byte) []byte {
+	f.status = 5
+	return []byte{code}
+}
+
+// fileOp behaves like EDA.COM with a tiny DOS file system (called with f.mu held).
+func (f *fakeAgent) fileOp(op byte, a []byte) []byte {
+	switch op {
+	case opList:
+		skip := int(binary.LittleEndian.Uint16(a))
+		pat := cstr(a[3:])
+		dir := pat[:strings.LastIndex(pat, `\`)+1]
+		var names []string
+		for n := range f.files {
+			if strings.HasPrefix(n, dir) && !strings.Contains(n[len(dir):], `\`) {
+				names = append(names, n[len(dir):])
+			}
+		}
+		sort.Strings(names)
+		out := []byte{0, 0}
+		for i := skip; i < len(names) && out[0] < 60; i++ {
+			e := make([]byte, 22)
+			e[0] = 0x20
+			binary.LittleEndian.PutUint32(e[5:], uint32(len(f.files[dir+names[i]])))
+			copy(e[9:], names[i])
+			out = append(out, e...)
+			out[0]++
+			if out[0] == 60 && i+1 < len(names) {
+				out[1] = 1
+			}
+		}
+		return out
+	case opRead:
+		off := int(binary.LittleEndian.Uint32(a))
+		n := int(binary.LittleEndian.Uint16(a[4:]))
+		data, ok := f.files[cstr(a[6:])]
+		if !ok {
+			return f.dosErr(2)
+		}
+		end := off + n
+		if end > len(data) {
+			end = len(data)
+		}
+		if off > end {
+			off = end
+		}
+		out := binary.LittleEndian.AppendUint32(nil, uint32(off))
+		out = binary.LittleEndian.AppendUint32(out, uint32(len(data)))
+		out = binary.LittleEndian.AppendUint16(out, uint16(end-off))
+		return append(out, data[off:end]...)
+	case opWrite:
+		off := int(binary.LittleEndian.Uint32(a))
+		n := int(binary.LittleEndian.Uint16(a[5:]))
+		path := cstr(a[7+n:])
+		data, ok := f.files[path]
+		if a[4]&1 != 0 {
+			data, ok = []byte{}, true
+		}
+		if !ok {
+			return f.dosErr(2)
+		}
+		for len(data) < off {
+			data = append(data, 0)
+		}
+		data = append(data[:off], append(append([]byte{}, a[7:7+n]...), data[min(off+n, len(data)):]...)...)
+		f.files[path] = data
+		return binary.LittleEndian.AppendUint16(nil, uint16(n))
+	case opDelete:
+		p := cstr(a)
+		if _, ok := f.files[p]; !ok {
+			return f.dosErr(2)
+		}
+		delete(f.files, p)
+		return nil
+	default:
+		f.dirs[cstr(a)] = true
+		return nil
+	}
+}
+
+func TestDOSText(t *testing.T) {
+	b, err := toDOSText("FILES=40\nDEVICE=C:\\DOS\\HIMEM.SYS\n╔═╗ é\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte("FILES=40\r\nDEVICE=C:\\DOS\\HIMEM.SYS\r\n\xC9\xCD\xBB \x82\r\n")
+	if !bytes.Equal(b, want) {
+		t.Fatalf("toDOSText: % X", b)
+	}
+	back, ok := fromDOSText(append(b, 0x1A))
+	if !ok || back != "FILES=40\nDEVICE=C:\\DOS\\HIMEM.SYS\n╔═╗ é\n" {
+		t.Fatalf("fromDOSText: %q %v", back, ok)
+	}
+	if _, err := toDOSText("ő"); err == nil {
+		t.Fatal("ő is not in code page 437")
+	}
+	if _, ok := fromDOSText([]byte{'M', 'Z', 0, 1}); ok {
+		t.Fatal("binary taken as text")
+	}
+	for _, p := range []string{`CONFIG.SYS`, `\DOS`, `C:DOS`, "C:\\\x01"} {
+		if _, err := checkDOSPath(p); err == nil {
+			t.Fatalf("%q should be refused", p)
+		}
+	}
+	if p, err := checkDOSPath(`c:\\dos\\\himem.sys`); err != nil || p != `C:\DOS\HIMEM.SYS` {
+		t.Fatalf("doubled backslashes: %q %v", p, err)
+	}
+	if p, err := checkDOSPath(`c:/dos/himem.sys`); err != nil || p != `C:\DOS\HIMEM.SYS` {
+		t.Fatalf("path: %q %v", p, err)
+	}
+}
+
+func TestFileTools(t *testing.T) {
+	f := newFakeAgent(t)
+	f.files = map[string][]byte{`C:\CONFIG.SYS`: []byte("FILES=20\r\n"), `C:\GAME.EXE`: {'M', 'Z', 0, 0, 1, 2}}
+	f.dirs = map[string]bool{}
+	BackupDir = t.TempDir()
+	defer func() { BackupDir = "" }()
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	run := func(tool string, args map[string]any) string {
+		t.Helper()
+		out, err := findTool(tool).Run(s, args)
+		if err != nil {
+			t.Fatalf("%s: %v", tool, err)
+		}
+		return out
+	}
+	out := run("dos_list_dir", map[string]any{"path": `C:\`})
+	if !strings.Contains(out, "C:\\*.*: 2 entries") || !strings.Contains(out, "CONFIG.SYS           10") {
+		t.Fatalf("list:\n%s", out)
+	}
+	if out := run("dos_read_file", map[string]any{"path": `c:\config.sys`}); !strings.HasSuffix(out, ":\nFILES=20\n") {
+		t.Fatalf("read: %q", out)
+	}
+	if out := run("dos_read_file", map[string]any{"path": `C:\GAME.EXE`}); !strings.Contains(out, "4d 5a 00 00 01 02") {
+		t.Fatalf("binary read: %q", out)
+	}
+	big := strings.Repeat("REM a long line for chunking\n", 300) // > 3 chunks
+	out = run("dos_write_file", map[string]any{"path": `C:\CONFIG.SYS`, "content": big})
+	if !strings.Contains(out, "checked") || !strings.Contains(out, "old version is saved") {
+		t.Fatalf("write: %s", out)
+	}
+	want, _ := toDOSText(big)
+	if !bytes.Equal(f.files[`C:\CONFIG.SYS`], want) {
+		t.Fatal("the file on the fake DOS differs")
+	}
+	saved := out[strings.Index(out, "saved on the PC: ")+len("saved on the PC: "):]
+	if old, err := os.ReadFile(saved); err != nil || string(old) != "FILES=20\r\n" {
+		t.Fatalf("backup %s: %q %v", saved, old, err)
+	}
+	out = run("dos_write_file", map[string]any{"path": `C:\NEW.TXT`, "content": ""})
+	if strings.Contains(out, "saved") || f.files[`C:\NEW.TXT`] == nil {
+		t.Fatalf("new empty file: %s", out)
+	}
+	local := filepath.Join(t.TempDir(), "game.exe")
+	run("dos_copy_from_dos", map[string]any{"path": `C:\GAME.EXE`, "local_path": local})
+	if b, _ := os.ReadFile(local); !bytes.Equal(b, []byte{'M', 'Z', 0, 0, 1, 2}) {
+		t.Fatal("copy from DOS differs")
+	}
+	if _, err := findTool("dos_copy_from_dos").Run(s, map[string]any{"path": `C:\GAME.EXE`, "local_path": local}); err == nil {
+		t.Fatal("must not overwrite a PC file")
+	}
+	os.WriteFile(local, bytes.Repeat([]byte{0xAA, 0x55}, 3000), 0o644)
+	run("dos_copy_to_dos", map[string]any{"local_path": local, "path": `C:\GAME2.EXE`})
+	if !bytes.Equal(f.files[`C:\GAME2.EXE`], bytes.Repeat([]byte{0xAA, 0x55}, 3000)) {
+		t.Fatal("copy to DOS differs")
+	}
+	run("dos_delete_file", map[string]any{"path": `C:\GAME2.EXE`})
+	if _, ok := f.files[`C:\GAME2.EXE`]; ok {
+		t.Fatal("not deleted")
+	}
+	if _, err := findTool("dos_read_file").Run(s, map[string]any{"path": `C:\NOPE.TXT`}); err == nil ||
+		!strings.Contains(err.Error(), "DOS error 2: file not found") {
+		t.Fatalf("missing file: %v", err)
+	}
+	run("dos_make_dir", map[string]any{"path": `C:\TEST`})
+	if !f.dirs[`C:\TEST`] {
+		t.Fatal("mkdir")
 	}
 }

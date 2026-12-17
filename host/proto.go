@@ -135,6 +135,7 @@ type Agent struct {
 
 	flags    byte
 	flagsSet bool
+	name     string
 }
 
 // Flags returns the HELLO flags (asked once).
@@ -144,7 +145,7 @@ func (a *Agent) Flags() (byte, error) {
 		if err != nil {
 			return 0, err
 		}
-		a.flags, a.flagsSet = h.Flags, true
+		a.flags, a.flagsSet, a.name = h.Flags, true, h.Name
 	}
 	return a.flags, nil
 }
@@ -177,6 +178,15 @@ func (a *Agent) call(op byte, args []byte) (reply, error) {
 					return in.r, fmt.Errorf("the agent does not know operation %d (older EDA.COM?)", op)
 				case 3:
 					return in.r, errNoKBC
+				case 4:
+					return in.r, errDOSBusy
+				case 5:
+					if len(in.r.data) > 0 {
+						return in.r, DOSError(in.r.data[0])
+					}
+					return in.r, errors.New("DOS error")
+				case 6:
+					return in.r, errOldDOS
 				default:
 					return in.r, fmt.Errorf("the agent refused the arguments (status %d)", in.r.status)
 				}
