@@ -11,9 +11,10 @@ It costs nothing: the network card already in the machine, a free packet
 driver, and the AI app you already use. No API key and no extra hardware.
 
 > Status: **0.1, early**. Screen reading and typing work; file transfer and
-> graphics screens are planned (see [docs/DESIGN.md](docs/DESIGN.md)). Tested on
-> an emulated 8086 and against the host end to end; **not yet tested on real
-> hardware or in 86Box**.
+> graphics screens are planned (see [docs/DESIGN.md](docs/DESIGN.md)). Tested in
+> 86Box 6.0 (486, MS-DOS 6.22, NE2000, SLiRP networking with call-home mode)
+> with the command line and with Claude Desktop over MCP, and on an emulated
+> 8086 with automated tests. **Not yet tested on real hardware.**
 
 ## DOS side
 
