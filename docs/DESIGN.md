@@ -46,7 +46,8 @@ entered twice.
 A packet driver hands each frame type (IP, ARP) to one program only, so with
 the agent loaded mTCP programs could not start. The agent therefore hooks
 the packet driver's interrupt and answers like a packet driver (`PKT DRVR`
-signature): `access_type` for IP or ARP gives a virtual handle, other calls go
+signature): `access_type` for IP, for ARP, or for all types (type length 0,
+which is how mTCP registers) gives a virtual handle, other calls go
 to the real driver with virtual handles turned into the agent's own. In the
 receiver, a frame for the agent's UDP port stays with the agent, ARP goes to
 both, everything else to the program, through the same two upcalls a driver

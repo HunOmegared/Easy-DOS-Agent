@@ -13,8 +13,9 @@ driver, and the AI app you already use. No API key and no extra hardware.
 > Status: **0.1, early**. Screen reading, typing and files work; graphics
 > screens are planned (see [docs/DESIGN.md](docs/DESIGN.md)). Tested in
 > 86Box 6.0 (486, MS-DOS 6.22, NE2000, SLiRP networking with call-home mode)
-> with the command line and with Claude Desktop over MCP (screen reading, and
-> typing through the keyboard controller, including the menus of MS-DOS EDIT),
+> with the command line and with Claude Desktop over MCP (screen reading,
+> typing through the keyboard controller including the menus of MS-DOS EDIT,
+> files, and Easy Commander and mTCP PING running next to the agent),
 > and on an emulated 8086 with automated tests. **Not yet tested on real
 > hardware.**
 
@@ -49,8 +50,8 @@ driver, and the AI app you already use. No API key and no extra hardware.
 
 A packet driver gives each frame type (IP, ARP) to one program only. So that
 mTCP programs can still run, `EDA` takes over the packet driver's interrupt
-and looks like a packet driver itself: a program that asks for IP or ARP gets
-a virtual handle, frames for the agent's UDP port stay with the agent,
+and looks like a packet driver itself: a program that asks for IP or ARP, or
+for all types at once as mTCP does, gets a virtual handle, frames for the agent's UDP port stay with the agent,
 everything else goes to the program, and ARP goes to both. Load `EDA` first,
 then the other programs; `EDA /U` waits until they have quit.
 
