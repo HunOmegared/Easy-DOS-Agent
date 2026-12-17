@@ -651,9 +651,17 @@ kbc_inwait:                                     ; wait for the input buffer to e
         pop     cx
         ret
 
-kbc_outwait:                                    ; wait until INT 9 has read port 60h
-        push    cx
-        mov     cx,8000
+kbc_outwait:                                    ; wait until the byte is there, then
+        push    cx                              ; until INT 9 has read port 60h (the
+        mov     cx,8000                         ; controller, or an emulator, may take
+.s:     in      al,64h                          ; a while to show it)
+        test    al,1
+        jnz     .there
+        loop    .s
+        pop     cx                              ; never showed up: count it as read
+        clc
+        ret
+.there: mov     cx,8000
 .w:     in      al,64h
         test    al,1
         jz      .ok

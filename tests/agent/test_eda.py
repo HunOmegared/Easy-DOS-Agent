@@ -64,6 +64,11 @@ class Machine:
         self.kbc_stuck = False       # nobody reads port 60h (INT 9 never runs)
         self.injected = []           # bytes written with D2h
         self.kbc_other = []          # anything else written to 60h/64h
+        self.kbc_lag = 0             # status reads before a D2h byte shows up
+        self.kbc_delay = 0
+        self.kbc_pending = None
+        self.kbc_seen = []           # bytes that really reached INT 9
+        self.kbc_overrun = 0
         mu = self.mu
         mu.mem_write(lin(0xF000, 0xFFFE), bytes([model]))
         # BIOS stubs
@@ -127,6 +132,14 @@ class Machine:
         if port == 0x20:
             return self.pic_isr
         if port == 0x64:
+            # like 86Box: a byte written with D2h shows up in the output buffer
+            # only after a few status reads; then INT 9 takes it
+            if self.kbc_delay > 0:
+                self.kbc_delay -= 1
+                if self.kbc_delay == 0:
+                    self.kbc_obf = 1
+                    self.kbc_seen.append(self.kbc_pending)
+                return 0
             st = self.kbc_obf
             if self.kbc_obf and not self.kbc_stuck:
                 self.kbc_obf = 0     # INT 9 runs and reads port 60h
@@ -141,9 +154,16 @@ class Machine:
                 self.kbc_other.append((port, value))
         elif port == 0x60:
             if self.kbc_cmd == 0xD2:
+                if self.kbc_delay or self.kbc_obf:
+                    self.kbc_overrun += 1    # written before INT 9 got the last one
                 self.injected.append(value)
-                self.kbc_obf = 1
                 self.kbc_cmd = None
+                if self.kbc_lag:
+                    self.kbc_pending = value
+                    self.kbc_delay = self.kbc_lag
+                else:
+                    self.kbc_obf = 1
+                    self.kbc_seen.append(value)
             else:
                 self.kbc_other.append((port, value))
 
@@ -509,6 +529,17 @@ def main():
     for _ in range(6):
         m.tick()
     check("SCAN: all 127 delivered in order", bytes(m.injected) == burst[:127] and not m.kbc_other)
+    # slow controller (86Box): the byte appears only after a few status reads
+    m.kbc_lag = 5
+    m.kbc_seen.clear()
+    m.kbc_overrun = 0
+    shifted = bytes([0x2A, 0x14, 0x94, 0xAA]) * 10   # "TTTTTTTTTT"
+    m.deliver(udp_frame(req(6, 40, bytes([len(shifted)]) + shifted)), h_ip)
+    for _ in range(4):
+        m.tick()
+    check("SCAN: slow controller: no byte overwritten, all reach INT 9 in order",
+          m.kbc_overrun == 0 and bytes(m.kbc_seen) == shifted)
+    m.kbc_lag = 0
     m.sent.clear()
     m.deliver(udp_frame(req(6, 33, b"\x05\x1e")), h_ip)
     m.tick()
