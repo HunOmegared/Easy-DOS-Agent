@@ -510,6 +510,12 @@ def main():
     m4.set_vec(0x60, (BIOS_SEG, 0x0260))
     code = m4.run_com(PROG_SEG, b" /ip:10.0.0.7")
     check("no packet driver: clear error", code == 1 and "No packet driver" in m4.out.decode("latin-1"))
+    long_cfg = b"".join(b"# comment line %05d with some text to make the file long\r\n" % i for i in range(400))
+    long_cfg += b"PACKETINT 0x60\r\nIPADDR 10.1.2.3\r\n"
+    m6 = Machine(long_cfg)
+    code = m6.run_com(PROG_SEG, b"")
+    check("long mTCP file (%d bytes): IPADDR at the end found" % len(long_cfg),
+          code == 0 and "10.1.2.3 UDP" in m6.out.decode("latin-1"))
     m5 = Machine(None)
     code = m5.run_com(PROG_SEG, b" /bogus")
     check("bad option: usage shown", code == 1 and "Usage" in m5.out.decode("latin-1"))

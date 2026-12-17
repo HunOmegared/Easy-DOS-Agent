@@ -1256,5 +1256,5 @@ msg_drv     db  ', packet driver INT $'
 msg_drv2    db  'h',13,10,'$'
 
 cfgpath   times 80 db 0
-CFGMAX    equ   4000
+CFGMAX    equ   32000                 ; mTCP files with many comments; DHCP writes at the end
 cfgbuf:                                         ; file buffer, beyond the end of the program
