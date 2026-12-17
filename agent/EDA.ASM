@@ -26,6 +26,7 @@ MAXPEEK   equ   1400            ; largest PEEK in one reply
 MAXKEYS   equ   32              ; largest KEYS request
 DEFPORT   equ   6510            ; UDP port
 STACKSZ   equ   384
+BEACON_TICKS equ 18             ; call-home beacon about once a second
 
 start:  jmp     init
 
@@ -60,6 +61,11 @@ r_ip      times 4 db 0
 r_port    dw    0
 save_ss   dw    0
 save_sp   dw    0
+host_mode db    0               ; 1 = /HOST given: call home with beacons
+have_hmac db    0               ; host MAC known (from ARP)
+beacon_cnt db   1
+host_ip   times 4 db 0
+host_mac  times 6 db 0
 
 ; ----------------------------------------------------------------------------
 ;  Packet driver call. The INT number is patched at install time.
@@ -116,15 +122,20 @@ receiver:
 int08:
         pushf
         call    far [cs:old08]
-        cmp     byte [cs:rx_state],0
-        je      .out
         cmp     byte [cs:rx_state],1
-        jne     .full
+        jne     .nofill
         inc     byte [cs:rx_age]                ; driver never finished?
         cmp     byte [cs:rx_age],36
-        jb      .out
+        jb      .beat
         mov     byte [cs:rx_state],0
-        jmp     short .out
+.nofill:
+        cmp     byte [cs:rx_state],2
+        je      .full
+.beat:  cmp     byte [cs:host_mode],0           ; time for a beacon?
+        je      .out
+        dec     byte [cs:beacon_cnt]
+        jnz     .out
+        mov     byte [cs:beacon_cnt],BEACON_TICKS
 .full:
         cmp     byte [cs:busy],0
         jne     .out
@@ -157,7 +168,7 @@ int08:
         mov     es,ax
         cld
         sti
-        call    process
+        call    work
         cli
         pop     es
         pop     ds
@@ -192,6 +203,11 @@ int2f:
 ; ----------------------------------------------------------------------------
 ;  process: handle the frame in rxbuf (DS=ES=CS), then free the buffer
 ; ----------------------------------------------------------------------------
+work:
+        cmp     byte [rx_state],2
+        je      process
+        jmp     beacon
+
 process:
         mov     ax,[rxbuf+12]
         cmp     ax,0608h                        ; ARP
@@ -210,7 +226,20 @@ do_arp:
         jb      .r
         cmp     word [rxbuf+16],0008h           ; ptype 0800
         jne     .r
-        cmp     word [rxbuf+20],0100h           ; oper 1 = request
+        cmp     byte [host_mode],0              ; learn the host's MAC
+        je      .req
+        mov     si,rxbuf+28                     ; sender protocol address
+        mov     di,host_ip
+        mov     cx,2
+        repe    cmpsw
+        jne     .req
+        mov     si,rxbuf+22
+        mov     di,host_mac
+        movsw
+        movsw
+        movsw
+        mov     byte [have_hmac],1
+.req:   cmp     word [rxbuf+20],0100h           ; oper 1 = request
         jne     .r
         mov     si,rxbuf+38                     ; target protocol address
         mov     di,myip
@@ -357,6 +386,10 @@ bad_args:
 
 ; HELLO: who are you
 op_hello:
+        call    hello_data
+        jmp     short reply
+
+hello_data:                                     ; writes the HELLO data at DI
         mov     al,PROTO
         stosb
         mov     al,VER_MAJ
@@ -365,7 +398,7 @@ op_hello:
         stosb
         mov     ax,[dosver]
         stosw
-        xor     al,al                           ; flags, reserved
+        mov     al,[host_mode]                  ; flags: bit 0 = call-home mode
         stosb
         mov     ax,[rxcount]
         stosw
@@ -379,7 +412,7 @@ op_hello:
         stosb
         mov     si,myname
         rep     movsb
-        jmp     short reply
+        ret
 
 ; VIDEO: what the BIOS data area says about the screen
 op_video:
@@ -494,6 +527,76 @@ op_keys:
         mov     al,dl
         stosb
         jmp     reply
+
+; ----------------------------------------------------------------------------
+;  beacon: call-home mode. Ask for the host's MAC with ARP until it is known,
+;  then send a BEACON (operation 85h, HELLO data) to host:port. The host
+;  answers through the same path, which also works behind NAT (86Box SLiRP).
+; ----------------------------------------------------------------------------
+beacon:
+        cmp     byte [have_hmac],0
+        jne     .send
+        mov     di,txbuf                        ; ARP request
+        mov     ax,0FFFFh
+        stosw
+        stosw
+        stosw
+        mov     si,mymac
+        movsw
+        movsw
+        movsw
+        mov     ax,0608h
+        stosw
+        mov     ax,0100h
+        stosw
+        mov     ax,0008h
+        stosw
+        mov     ax,0406h
+        stosw
+        mov     ax,0100h                        ; oper 1 = request
+        stosw
+        mov     si,mymac
+        movsw
+        movsw
+        movsw
+        mov     si,myip
+        movsw
+        movsw
+        xor     ax,ax                           ; target hw address unknown
+        stosw
+        stosw
+        stosw
+        mov     si,host_ip
+        movsw
+        movsw
+        xor     ax,ax
+        mov     cx,9
+        rep     stosw
+        mov     cx,60
+        jmp     pkt_send
+.send:
+        mov     si,host_mac
+        mov     di,r_mac
+        movsw
+        movsw
+        movsw
+        mov     si,host_ip
+        movsw                                   ; r_ip follows r_mac
+        movsw
+        mov     ax,[myport]                     ; r_port
+        stosw
+        mov     di,txbuf+42
+        mov     ax,'ED'
+        stosw
+        mov     ax,(85h << 8) | PROTO
+        stosw
+        xor     ax,ax                           ; sequence 0, status OK
+        stosw
+        stosb
+        call    hello_data
+        mov     cx,di
+        sub     cx,txbuf+42
+        jmp     send_udp
 
 ; ----------------------------------------------------------------------------
 ;  send_udp: CX = payload length (payload already at txbuf+42)
@@ -823,6 +926,9 @@ parse_cmdline:                                  ; CF=1 on a bad option
         mov     di,k_int
         call    match
         jnc     .int
+        mov     di,k_host
+        call    match
+        jnc     .host
         lodsb
         cmp     al,'U'
         je      .u
@@ -851,6 +957,11 @@ parse_cmdline:                                  ; CF=1 on a bad option
         xchg    ah,al
         mov     [myport],ax
         mov     byte [port_set],1
+        jmp     .loop
+.host:  mov     di,host_ip
+        call    parse_ip
+        jc      .bad
+        mov     byte [host_mode],1
         jmp     .loop
 .int:   call    parse_hex
         jc      .bad
@@ -1231,6 +1342,33 @@ print_status:
         call    print_hex8
         mov     dx,msg_drv2
         call    print
+        cmp     byte [host_mode],0
+        je      .nh
+        mov     dx,msg_host
+        call    print
+        mov     si,host_ip
+        call    print_ip
+        mov     dx,msg_crlf
+        call    print
+.nh:    ret
+
+print_ip:                                       ; SI = 4 bytes
+        mov     cx,4
+.o:     lodsb
+        push    cx
+        push    si
+        call    print_dec8
+        pop     si
+        pop     cx
+        cmp     cx,1
+        je      .od
+        mov     al,'.'
+        push    cx
+        push    si
+        call    putc
+        pop     si
+        pop     cx
+.od:    loop    .o
         ret
 
 ; --- transient data ---------------------------------------------------------
@@ -1248,6 +1386,7 @@ k_ip      db    'IP:',0
 k_name    db    'NAME:',0
 k_port    db    'PORT:',0
 k_int     db    'INT:',0
+k_host    db    'HOST:',0
 k_env     db    'MTCPCFG='
 k_env2    db    'MTCP_CFG='
 k_ipaddr  db    'IPADDR',0
@@ -1255,9 +1394,10 @@ k_hostname db   'HOSTNAME',0
 k_packetint db  'PACKETINT',0
 
 msg_banner  db  'Easy DOS Agent 0.1  (C) 2026 Daniel Szentmiklosi, GPLv3',13,10,'$'
-msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/U]',13,10
+msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/HOST:a.b.c.d] [/U]',13,10
             db  '  Without /IP the address, name and packet driver INT are read',13,10
             db  '  from the mTCP configuration file (MTCPCFG), e.g. after DHCP.',13,10
+            db  '  /HOST:a.b.c.d calls home to that PC (behind NAT, e.g. 86Box SLiRP: 10.0.2.2).',13,10
             db  '  /U removes the agent from memory.',13,10,'$'
 msg_already db  'The agent is already installed. Use EDA /U to remove it.',13,10,'$'
 msg_notinst db  'The agent is not installed.',13,10,'$'
@@ -1272,6 +1412,8 @@ msg_port    db  ' UDP port $'
 msg_name    db  ', name $'
 msg_drv     db  ', packet driver INT $'
 msg_drv2    db  'h',13,10,'$'
+msg_host    db  'Calling home to $'
+msg_crlf    db  13,10,'$'
 
 cfgpath   times 80 db 0
 CFGMAX    equ   32000                 ; mTCP files with many comments; DHCP writes at the end

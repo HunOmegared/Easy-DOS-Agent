@@ -8,9 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math/rand"
 	"net"
-	"sync"
 	"time"
 )
 
@@ -24,6 +22,8 @@ const (
 	opVideo = 2
 	opPeek  = 3
 	opKeys  = 4
+
+	opBeacon = 5 // sent by the agent in call-home mode (as 85h), never asked for
 )
 
 // Every request: 'E' 'D' version op seq(le16) args...
@@ -127,70 +127,40 @@ type Agent struct {
 	Addr    *net.UDPAddr
 	Timeout time.Duration
 	Retries int
-
-	mu   sync.Mutex
-	conn *net.UDPConn
-	seq  uint16
+	tr      *Transport
 }
 
-func NewAgent(addr *net.UDPAddr) *Agent {
-	return &Agent{Addr: addr, Timeout: 400 * time.Millisecond, Retries: 5, seq: uint16(rand.Intn(65536))}
-}
-
-func (a *Agent) Close() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.conn != nil {
-		a.conn.Close()
-		a.conn = nil
-	}
-}
+func (a *Agent) Close() {}
 
 // call sends one request and waits for the matching reply, retrying on loss.
 // The agent answers on its next timer tick (up to 55 ms), so the wait is generous.
 func (a *Agent) call(op byte, args []byte) (reply, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.conn == nil {
-		c, err := net.ListenUDP("udp4", nil)
-		if err != nil {
-			return reply{}, err
-		}
-		a.conn = c
-	}
-	a.seq++
-	seq := a.seq
+	seq, ch := a.tr.wait()
+	defer a.tr.unwait(seq)
 	pkt := encodeRequest(op, seq, args)
-	buf := make([]byte, 2048)
 	for try := 0; try <= a.Retries; try++ {
-		if _, err := a.conn.WriteToUDP(pkt, a.Addr); err != nil {
+		if err := a.tr.send(pkt, a.Addr); err != nil {
 			return reply{}, err
 		}
-		deadline := time.Now().Add(a.Timeout)
+		timer := time.NewTimer(a.Timeout)
+	inner:
 		for {
-			a.conn.SetReadDeadline(deadline)
-			n, from, err := a.conn.ReadFromUDP(buf)
-			if err != nil {
-				var ne net.Error
-				if errors.As(err, &ne) && ne.Timeout() {
-					break
+			select {
+			case in := <-ch:
+				if !in.from.IP.Equal(a.Addr.IP) || in.r.op != op {
+					continue
 				}
-				return reply{}, err
-			}
-			if !from.IP.Equal(a.Addr.IP) {
-				continue
-			}
-			r, err := decodeReply(buf[:n])
-			if err != nil || r.seq != seq || r.op != op {
-				continue // late reply to an earlier try
-			}
-			switch r.status {
-			case 0:
-				return r, nil
-			case 1:
-				return r, fmt.Errorf("the agent does not know operation %d (older EDA.COM?)", op)
-			default:
-				return r, fmt.Errorf("the agent refused the arguments (status %d)", r.status)
+				timer.Stop()
+				switch in.r.status {
+				case 0:
+					return in.r, nil
+				case 1:
+					return in.r, fmt.Errorf("the agent does not know operation %d (older EDA.COM?)", op)
+				default:
+					return in.r, fmt.Errorf("the agent refused the arguments (status %d)", in.r.status)
+				}
+			case <-timer.C:
+				break inner
 			}
 		}
 	}

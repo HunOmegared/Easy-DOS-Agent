@@ -48,6 +48,12 @@ Zero configuration on machines that already use mTCP: `EDA` reads `IPADDR`,
 fills in). Otherwise `/IP:`, `/NAME:`, `/INT:` and `/PORT:` on the command line.
 The host finds agents by broadcast, so the user never types an address.
 
+Behind NAT (86Box SLiRP, where the host cannot reach the guest) the agent
+calls home: `/HOST:10.0.2.2` makes it send a beacon to the host once a
+second, and the host sends its requests back to where the beacon came from.
+This needs the host to listen on UDP 6510, so all agents share one socket in
+the host.
+
 ### Host
 
 One core, three ways in:

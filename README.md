@@ -34,7 +34,24 @@ driver, and the AI app you already use. No API key and no extra hardware.
 
    Options: `/IP:a.b.c.d`, `/NAME:name` (up to 15 characters), `/PORT:n`
    (UDP, default 6510), `/INT:60` (packet driver interrupt, found
-   automatically between 60h and 80h), `/U` to remove the agent from memory.
+   automatically between 60h and 80h), `/HOST:a.b.c.d` (call-home mode, see
+   below), `/U` to remove the agent from memory.
+
+### Behind NAT (86Box SLiRP): call-home mode
+
+With SLiRP networking the DOS machine sits behind a virtual router (it gets an
+address like 10.0.2.15), so the PC cannot reach it. Tell the agent to call
+home instead; in SLiRP the PC is always 10.0.2.2:
+
+```
+EDA /HOST:10.0.2.2
+```
+
+The agent then sends a short beacon to the host about once a second, and the
+host answers through the same path. `edahost` must be able to listen on UDP
+port 6510 for this: only one `edahost` can do that at a time, so while your AI
+app runs its own `edahost mcp`, a second one in a terminal cannot see agents
+in call-home mode (it says so).
 
 ## Host side
 

@@ -519,6 +519,57 @@ def main():
     m7 = Machine(b"IPADDR 10.9.9.9\r\n", envvar=b"MTCP_CFG")
     code = m7.run_com(PROG_SEG, b"")
     check("MTCP_CFG spelling accepted too", code == 0 and "10.9.9.9 UDP" in m7.out.decode("latin-1"))
+    # call-home mode (NAT, 86Box SLiRP): ARP for the host, then beacons
+    GW = bytes([10, 0, 2, 2])
+    GWMAC = bytes.fromhex("525400123502")
+    h = Machine(None)
+    code = h.run_com(PROG_SEG, b" /ip:10.0.2.15 /name:r486 /host:10.0.2.2")
+    out = h.out.decode("latin-1")
+    check("call-home: installs and says so", code == 0 and "Calling home to 10.0.2.2" in out)
+    hip = [k for k, v in h.handles.items() if v[0] == b"\x08\x00"][0]
+    harp = [k for k, v in h.handles.items() if v[0] == b"\x08\x06"][0]
+    h.sent.clear()
+    h.tick()
+    f = h.sent[0] if len(h.sent) == 1 else b""
+    check("call-home: first tick sends an ARP request for the host",
+          len(f) == 60 and f[0:6] == b"\xff" * 6 and f[12:14] == b"\x08\x06" and f[20:22] == b"\x00\x01"
+          and f[28:32] == bytes([10, 0, 2, 15]) and f[38:42] == GW)
+    h.sent.clear()
+    for _ in range(17):
+        h.tick()
+    check("call-home: nothing more until the next second", len(h.sent) == 0)
+    h.tick()
+    check("call-home: ARP request repeated after 18 ticks", len(h.sent) == 1 and h.sent[0][12:14] == b"\x08\x06")
+    reply = eth(MYMAC, GWMAC, 0x0806, struct.pack("!HHBBH", 1, 0x0800, 6, 4, 2) + GWMAC + GW + MYMAC
+                + bytes([10, 0, 2, 15]) + b"\0" * 18)
+    h.deliver(reply, harp)
+    h.sent.clear()
+    h.tick()                                # processes the ARP reply
+    check("call-home: ARP reply learnt, nothing sent for it", len(h.sent) == 0)
+    for _ in range(18):
+        h.tick()
+    beacons = [x for x in h.sent if x[12:14] == b"\x08\x00"]
+    ok = len(beacons) == 1
+    if ok:
+        b = beacons[0]
+        ip = b[14:34]
+        sport, dport, ulen, _ = struct.unpack("!HHHH", b[34:42])
+        p = b[42:42 + ulen - 8]
+        ok = (b[0:6] == GWMAC and csum(ip) == 0 and ip[12:16] == bytes([10, 0, 2, 15]) and ip[16:20] == GW
+              and sport == 6510 and dport == 6510 and p[:7] == b"ED\x01\x85\x00\x00\x00"
+              and p[7 + 5] == 1 and p[7 + 13:7 + 17] == b"R486")
+    check("call-home: BEACON with HELLO data to 10.0.2.2:6510 via the gateway MAC", ok)
+    # the host answers through NAT: request comes from the gateway, reply goes back there
+    h.sent.clear()
+    udp = struct.pack("!HHHH", 6510, 6510, 8 + 6, 0) + req(2, 77)
+    ipb = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 9, 0, 64, 17, 0, GW, bytes([10, 0, 2, 15]))
+    ipb = ipb[:10] + struct.pack("!H", csum(ipb)) + ipb[12:]
+    h.deliver(eth(MYMAC, GWMAC, 0x0800, ipb + udp), hip)
+    h.tick()
+    r = [x for x in h.sent if x[12:14] == b"\x08\x00"]
+    check("call-home: request from the host answered through the gateway",
+          len(r) == 1 and r[0][0:6] == GWMAC and r[0][30:34] == GW and r[0][45] == 0x82
+          and struct.unpack("<H", r[0][46:48])[0] == 77)
     m5 = Machine(None)
     code = m5.run_com(PROG_SEG, b" /bogus")
     check("bad option: usage shown", code == 1 and "Usage" in m5.out.decode("latin-1"))

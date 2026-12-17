@@ -40,6 +40,16 @@ broadcast address of each network). Every agent answers directly to the
 sender with its `HELLO` reply. The agent accepts a request when the IP
 destination is its own address or the Ethernet destination is broadcast.
 
+## Call-home mode (beacons)
+
+Started with `EDA /HOST:a.b.c.d`. The agent asks for the host's MAC address
+with ARP (once a second until it gets an answer), then sends a **BEACON**
+about once a second from its port to the host's port (both 6510 by default):
+a reply-shaped packet with operation **85h**, sequence 0, status 0 and the
+`HELLO` data. The host records the address the beacon came from and sends its
+requests there; behind NAT (86Box SLiRP: host 10.0.2.2) the replies come back
+through the same mapping. Bit 0 of the `HELLO` flags is set in this mode.
+
 ## Operations
 
 ### 1 HELLO
@@ -53,7 +63,7 @@ No arguments. Data:
 | 2 | 1 | agent minor version |
 | 3 | 1 | DOS major version |
 | 4 | 1 | DOS minor version |
-| 5 | 1 | flags (reserved, 0) |
+| 5 | 1 | flags: bit 0 = call-home mode |
 | 6 | 2 | frames received |
 | 8 | 2 | frames dropped (busy or too long) |
 | 10 | 2 | frames sent |

@@ -141,10 +141,20 @@ func (f *fakeAgent) readKeys(n int) []uint16 {
 	return k
 }
 
+// testAgent gives an Agent for the fake, on its own transport.
+func testAgent(t *testing.T, f *fakeAgent) *Agent {
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Wait: 300 * time.Millisecond}
+	t.Cleanup(s.Close)
+	a, err := s.Get(f.addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
 func TestHelloVideoScreen(t *testing.T) {
 	f := newFakeAgent(t)
-	a := NewAgent(f.addr())
-	defer a.Close()
+	a := testAgent(t, f)
 	h, err := a.Hello()
 	if err != nil || h.Name != "FAKE" || h.DOSMajor != 6 || h.DOSMinor != 22 {
 		t.Fatalf("hello: %+v %v", h, err)
@@ -167,9 +177,8 @@ func TestPeekChunksAndLoss(t *testing.T) {
 	for i := 0; i < 5000; i++ {
 		f.mem[0x20000+i] = byte(i * 7)
 	}
-	a := NewAgent(f.addr())
+	a := testAgent(t, f)
 	a.Timeout = 50 * time.Millisecond
-	defer a.Close()
 	d, err := a.Peek(0x2000, 0, 5000)
 	if err != nil {
 		t.Fatal(err)
@@ -181,8 +190,7 @@ func TestPeekChunksAndLoss(t *testing.T) {
 
 func TestKeysWaitForBuffer(t *testing.T) {
 	f := newFakeAgent(t)
-	a := NewAgent(f.addr())
-	defer a.Close()
+	a := testAgent(t, f)
 	keys, err := ParseKeys("echo hello world, this is long{ENTER}")
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +242,7 @@ func TestParseKeys(t *testing.T) {
 func TestDiscoveryAndSelector(t *testing.T) {
 	f := newFakeAgent(t)
 	targets := []*net.UDPAddr{f.addr()}
-	s := &Selector{Port: f.addr().Port, Targets: targets, Wait: 300 * time.Millisecond}
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Targets: targets, Wait: 300 * time.Millisecond}
 	defer s.Close()
 	a, err := s.Get("")
 	if err != nil || a.Addr.Port != f.addr().Port {
@@ -246,7 +254,7 @@ func TestDiscoveryAndSelector(t *testing.T) {
 	if _, err := s.Get("OTHER"); err == nil || !strings.Contains(err.Error(), "FAKE") {
 		t.Fatalf("unknown name: %v", err)
 	}
-	s2 := &Selector{Port: 1, Targets: []*net.UDPAddr{{IP: net.IPv4(127, 0, 0, 1), Port: 1}}, Wait: 200 * time.Millisecond}
+	s2 := &Selector{Port: 1, ListenPort: -1, Targets: []*net.UDPAddr{{IP: net.IPv4(127, 0, 0, 1), Port: 1}}, Wait: 200 * time.Millisecond}
 	if _, err := s2.Get(""); err == nil || !strings.Contains(err.Error(), "no DOS agent") {
 		t.Fatalf("nobody: %v", err)
 	}
@@ -254,7 +262,7 @@ func TestDiscoveryAndSelector(t *testing.T) {
 
 func TestMCP(t *testing.T) {
 	f := newFakeAgent(t)
-	s := &Selector{Port: f.addr().Port, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
 	defer s.Close()
 	in := strings.Join([]string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`,
@@ -319,5 +327,52 @@ func TestCLI(t *testing.T) {
 	}
 	if run([]string{"bogus"}, nil, &out, &errb) != 2 {
 		t.Fatal("bogus command should give 2")
+	}
+}
+
+// An agent in call-home mode (behind NAT) is found by its beacons, and the
+// requests go back to the address the beacons came from.
+func TestCallHome(t *testing.T) {
+	f := newFakeAgent(t)
+	free, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	port := free.LocalAddr().(*net.UDPAddr).Port
+	free.Close()
+	s := &Selector{Port: port, Targets: []*net.UDPAddr{{IP: net.IPv4(127, 0, 0, 1), Port: 9}},
+		Wait: 600 * time.Millisecond}
+	defer s.Close()
+	if _, err := s.transport(); err != nil || !s.tr.Listening {
+		t.Fatalf("transport should listen on %d: %v", port, err)
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // beacons every 100 ms, like EDA.COM every second
+		hello := append([]byte{'E', 'D', 1, 0x85, 0, 0, 0, 1, 0, 1, 6, 22, 1, 0, 0, 0, 0, 0, 0, 4}, "NATD"...)
+		to := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
+		for {
+			f.conn.WriteToUDP(hello, to)
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}()
+	found, err := s.Discover()
+	if err != nil || len(found) != 1 || found[0].Hello.Name != "NATD" || found[0].Addr.Port != f.addr().Port {
+		t.Fatalf("discover: %v %v", found, err)
+	}
+	a, err := s.Get("natd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := a.ReadScreen()
+	if err != nil || sc.Lines[0] != "C:\\>ver" {
+		t.Fatalf("screen through call-home: %v %v", sc.Lines, err)
+	}
+	// a second host on the same port falls back and says why it cannot see the agent
+	s2 := &Selector{Port: port, Targets: []*net.UDPAddr{{IP: net.IPv4(127, 0, 0, 1), Port: 9}}, Wait: 300 * time.Millisecond}
+	defer s2.Close()
+	if _, err := s2.Get(""); err == nil || !strings.Contains(err.Error(), "used by another edahost") {
+		t.Fatalf("second host: %v", err)
 	}
 }

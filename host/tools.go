@@ -35,12 +35,12 @@ var tools = []Tool{
 		Name:        "dos_list_agents",
 		Description: "Lists the DOS machines on the local network that run the Easy DOS Agent (EDA.COM).",
 		Run: func(s *Selector, args map[string]any) (string, error) {
-			found, err := Discover(s.Port, s.Targets, s.Wait)
+			found, err := s.Discover()
 			if err != nil {
 				return "", err
 			}
 			if len(found) == 0 {
-				return "No DOS agent answered.", nil
+				return "No DOS agent answered. " + strings.TrimPrefix(s.nobodyText(), "no DOS agent answered on the network; "), nil
 			}
 			var b strings.Builder
 			for _, f := range found {

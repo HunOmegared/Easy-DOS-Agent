@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
 """
 End-to-end bridge: runs the real EDA.COM on the emulated 8086 (see test_eda.py)
-and exposes it as a UDP agent on 127.0.0.1, so the real host (edahost) can talk
-to it. A tiny fake "COMMAND.COM" reads keys from the BIOS buffer and echoes them
-on the text screen, so typing can be seen with "edahost screen".
+and connects it to the real host (edahost) over UDP on 127.0.0.1.
 
-    python3 tests/agent/bridge.py PORT
+    python3 tests/agent/bridge.py lan PORT
+        The agent is reachable at 127.0.0.1:PORT, as on a LAN.
+    python3 tests/agent/bridge.py nat HOSTPORT
+        Like 86Box SLiRP: the agent runs "EDA /HOST:10.0.2.2" behind NAT and
+        calls home to the host listening on 127.0.0.1:HOSTPORT.
+
+A tiny fake "COMMAND.COM" reads keys from the BIOS buffer and echoes them on
+the text screen, so typing can be seen with "edahost screen". The timer ticks
+about 18 times a second, as on a PC.
 """
 import socket
 import struct
 import sys
 import os
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_eda as T   # noqa: E402
+
+GW = bytes([10, 0, 2, 2])
+GWMAC = bytes.fromhex("525400123502")
+GUEST = bytes([10, 0, 2, 15])
 
 
 def put_text(m, row, col, s):
@@ -40,10 +51,22 @@ def fake_dos(m):
     m.mu.mem_write(T.lin(0x40, 0x50), bytes([col, row]))
 
 
+def ip_udp(src, dst, sport, dport, payload, dst_mac, src_mac):
+    udp = struct.pack("!HHHH", sport, dport, 8 + len(payload), 0) + payload
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 1, 0, 64, 17, 0, src, dst)
+    ip = ip[:10] + struct.pack("!H", T.csum(ip)) + ip[12:]
+    f = T.eth(dst_mac, src_mac, 0x0800, ip + udp)
+    return f + b"\0" * max(0, 60 - len(f))
+
+
 def main():
-    port = int(sys.argv[1])
-    m = T.Machine(b"IPADDR 192.168.1.50\r\nHOSTNAME BRIDGE\r\n")
-    m.run_com(T.PROG_SEG, b"")
+    mode, port = sys.argv[1], int(sys.argv[2])
+    if mode == "lan":
+        m = T.Machine(b"IPADDR 192.168.1.50\r\nHOSTNAME BRIDGE\r\n")
+        m.run_com(T.PROG_SEG, b"")
+    else:
+        m = T.Machine(None)
+        m.run_com(T.PROG_SEG, b" /ip:10.0.2.15 /name:R486 /host:10.0.2.2")
     if m.resident is None:
         print(m.out.decode("latin-1"))
         sys.exit("EDA.COM did not install")
@@ -52,22 +75,39 @@ def main():
     put_text(m, 0, 0, "C:\\>")
     m.mu.mem_write(T.lin(0x40, 0x50), bytes([4, 0]))
     h_ip = [h for h, v in m.handles.items() if v[0] == b"\x08\x00"][0]
+    h_arp = [h for h, v in m.handles.items() if v[0] == b"\x08\x06"][0]
 
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", port))
-    print("bridge ready on", port, flush=True)
+    s.bind(("127.0.0.1", port if mode == "lan" else 0))
+    s.settimeout(0.055)
+    host = ("127.0.0.1", port)          # nat: where the host listens
+    peer = None
+    print("bridge ready", mode, port, flush=True)
     while True:
-        data, peer = s.recvfrom(2048)
+        try:
+            data, peer = s.recvfrom(2048)
+            if mode == "lan":
+                m.deliver(T.udp_frame(data, sport=peer[1]), h_ip)
+            else:                       # from the host, through "SLiRP": comes from 10.0.2.2
+                m.deliver(ip_udp(GW, GUEST, 6510, 6510, data, T.MYMAC, GWMAC), h_ip)
+        except socket.timeout:
+            pass
         m.sent.clear()
-        # a broadcast HELLO arrives here as a directed one; both take the same path
-        m.deliver(T.udp_frame(data, sport=peer[1]), h_ip)
         m.tick()
         fake_dos(m)
         for f in m.sent:
-            if f[12:14] != b"\x08\x00":
-                continue
-            ulen = struct.unpack("!H", f[38:40])[0]
-            s.sendto(f[42:42 + ulen - 8], peer)
+            if f[12:14] == b"\x08\x06" and mode == "nat" and f[38:42] == GW:
+                # SLiRP answers ARP for the gateway
+                arp = struct.pack("!HHBBH", 1, 0x0800, 6, 4, 2) + GWMAC + GW + T.MYMAC + GUEST
+                m.deliver(T.eth(T.MYMAC, GWMAC, 0x0806, arp + b"\0" * 18), h_arp)
+            elif f[12:14] == b"\x08\x00":
+                ulen = struct.unpack("!H", f[38:40])[0]
+                payload = f[42:42 + ulen - 8]
+                if mode == "lan":
+                    if peer:
+                        s.sendto(payload, peer)
+                elif f[0:6] == GWMAC and f[30:34] == GW:
+                    s.sendto(payload, host)   # beacons and replies go out through the NAT
 
 
 if __name__ == "__main__":
