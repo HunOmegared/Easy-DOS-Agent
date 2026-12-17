@@ -184,6 +184,7 @@ func (s *Selector) Get(want string) (*Agent, error) {
 	switch {
 	case len(pick) == 1:
 		a := s.newAgent(pick[0].Addr)
+		a.name = pick[0].Hello.Name // lets it follow a new address after a restart
 		s.cache[key] = a
 		return a, nil
 	case len(found) == 0:

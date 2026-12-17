@@ -644,3 +644,52 @@ func TestFileTools(t *testing.T) {
 		t.Fatal("mkdir")
 	}
 }
+
+// A machine behind NAT restarts: its beacons now come from a new address,
+// and the host follows them instead of talking to the old one forever.
+func TestCallHomeAfterRestart(t *testing.T) {
+	free, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	port := free.LocalAddr().(*net.UDPAddr).Port
+	free.Close()
+	s := &Selector{Port: port, Targets: []*net.UDPAddr{{IP: net.IPv4(127, 0, 0, 1), Port: 9}},
+		Wait: 600 * time.Millisecond}
+	defer s.Close()
+	s.transport()
+	beat := func(f *fakeAgent, stop chan struct{}) {
+		hello := append([]byte{'E', 'D', 1, 0x85, 0, 0, 0, 1, 0, 1, 6, 22, 1, 0, 0, 0, 0, 0, 0, 4}, "NATD"...)
+		to := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
+		for {
+			f.conn.WriteToUDP(hello, to)
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+	f1 := newFakeAgent(t)
+	stop1 := make(chan struct{})
+	go beat(f1, stop1)
+	a, err := s.Get("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Hello(); err != nil {
+		t.Fatal(err)
+	}
+	close(stop1) // "restart": the old address goes silent
+	f1.conn.Close()
+	f2 := newFakeAgent(t)
+	stop2 := make(chan struct{})
+	defer close(stop2)
+	go beat(f2, stop2)
+	time.Sleep(300 * time.Millisecond)
+	a.Timeout = 50 * time.Millisecond
+	a.Retries = 2
+	if _, err := a.Hello(); err != nil {
+		t.Fatalf("after restart: %v", err)
+	}
+	if a.Addr.Port != f2.addr().Port {
+		t.Fatalf("still at %v, new agent at %v", a.Addr, f2.addr())
+	}
+}

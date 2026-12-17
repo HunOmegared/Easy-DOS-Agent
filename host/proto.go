@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 )
 
@@ -155,6 +156,31 @@ func (a *Agent) Close() {}
 // call sends one request and waits for the matching reply, retrying on loss.
 // The agent answers on its next timer tick (up to 55 ms), so the wait is generous.
 func (a *Agent) call(op byte, args []byte) (reply, error) {
+	r, err := a.callOnce(op, args)
+	if err != nil && errors.Is(err, errNoAnswer) && a.relocate() {
+		return a.callOnce(op, args) // the machine restarted and calls home from a new address
+	}
+	return r, err
+}
+
+var errNoAnswer = errors.New("no answer")
+
+// relocate moves the agent to the address its beacons come from now (after a
+// restart behind NAT the address changes). It reports whether it moved.
+func (a *Agent) relocate() bool {
+	if a.name == "" {
+		return false
+	}
+	for _, f := range a.tr.recentBeacons(5 * time.Second) {
+		if strings.EqualFold(f.Hello.Name, a.name) && f.Addr.String() != a.Addr.String() {
+			a.Addr = f.Addr
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Agent) callOnce(op byte, args []byte) (reply, error) {
 	seq, ch := a.tr.wait()
 	defer a.tr.unwait(seq)
 	pkt := encodeRequest(op, seq, args)
@@ -195,7 +221,7 @@ func (a *Agent) call(op byte, args []byte) (reply, error) {
 			}
 		}
 	}
-	return reply{}, fmt.Errorf("no answer from the agent at %s", a.Addr)
+	return reply{}, fmt.Errorf("%w from the agent at %s", errNoAnswer, a.Addr)
 }
 
 func (a *Agent) Hello() (Hello, error) {
