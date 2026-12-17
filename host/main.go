@@ -105,6 +105,8 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if len(args) > 2 {
 			toolArgs["length"] = args[2]
 		}
+	case "reboot":
+		name = "dos_reboot"
 	case "ls", "cat", "rm", "mkdir":
 		if len(args) != 2 {
 			fmt.Fprintf(stderr, "usage: edahost %s C:\\PATH\n", args[0])

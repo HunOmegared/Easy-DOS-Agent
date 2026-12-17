@@ -91,6 +91,7 @@ class Machine:
         mu.mem_write(lin(*IRET08), b"\xCF")
         mu.mem_write(lin(*IRET2F), b"\xCF")
         mu.mem_write(lin(*STOP), b"\xF4")
+        mu.mem_write(0xFFFF0, b"\xEA" + struct.pack("<HH", STOP[1], STOP[0]))   # "reset" ends at STOP
         # fake packet driver: signature, then "INT F0h (Python) / RETF 2" (keeps the flags)
         mu.mem_write(lin(*PKTDRV), b"\xEB\x0A\x00PKT DRVR\x00\xCD\xF0\xCA\x02\x00")
         # fake network program (like mTCP): receiver is "INT F1h / RETF"
@@ -300,6 +301,8 @@ class Machine:
         if intno == 0x21:
             self.dos(ah, al)
         elif intno == 0x2F:
+            if ax == 0x4A10:
+                self.smartdrv_commit = self.r(UC_X86_REG_BX) == 1
             if ah == 0xE7 and al == 0 and self.installed_seg is not None:
                 # run the resident copy's own INT 2Fh handler, as DOS would
                 seg, off = self.vectors[0x2F]
@@ -359,6 +362,8 @@ class Machine:
         elif ah == 0x49:
             self.freed.append(self.r(UC_X86_REG_ES))
             self.set_cf(False)
+        elif ah == 0x0D:
+            self.dos_calls.append(0x0D)
         elif ah == 0x31:
             self.resident = dx
             self.exit_code = al
@@ -932,6 +937,19 @@ def main():
     m.tick()
     check("sharing: after release no more frames to the program", m.client_got == [])
 
+    # ---- REBOOT ----------------------------------------------------------------
+    m.dos_calls.clear()
+    m.kbc_other.clear()
+    m.smartdrv_commit = False
+    rep = fcall(12, b"", 90)
+    check("REBOOT: answered first, disk buffers flushed (DOS 0Dh, SMARTDRV)",
+          rep is not None and rep[2] == 0 and 0x0D in m.dos_calls and m.smartdrv_commit)
+    m.tick()
+    check("REBOOT: nothing on the next tick", (0x64, 0xFE) not in m.kbc_other)
+    m.tick()
+    check("REBOOT: on the second tick: warm boot flag and 8042 reset (FEh)",
+          (0x64, 0xFE) in m.kbc_other and m.mem(0x40, 0x72, 2) == b"\x34\x12")
+
     # unknown operation, ignored frames
     m.sent.clear()
     m.deliver(udp_frame(req(0x55, 17)), h_ip)
@@ -1089,6 +1107,15 @@ def main():
           code == 1 and "Another version" in ob.out.decode("latin-1") and not ob.released and not ob.freed)
     code = ob.run_com(PROG_SEG, b" /ip:10.0.0.9")
     check("install with another build in memory: refused", code == 1 and "Another version" in ob.out.decode("latin-1"))
+    xt = Machine(None, model=0xFE)
+    xt.run_com(PROG_SEG, b" /ip:10.0.0.9")
+    hx = [k for k, v in xt.handles.items() if v[0] == b"\x08\x00"][0]
+    xt.deliver(udp_frame(req(12, 1), dst_ip=bytes([10, 0, 0, 9])), hx)
+    xt.tick()
+    xt.tick()
+    xt.tick()
+    check("REBOOT on an XT: jumps to FFFF:0, no keyboard controller command",
+          (0x64, 0xFE) not in xt.kbc_other and xt.mem(0x40, 0x72, 2) == b"\x34\x12")
     m5 = Machine(None)
     code = m5.run_com(PROG_SEG, b" /bogus")
     check("bad option: usage shown", code == 1 and "Usage" in m5.out.decode("latin-1"))

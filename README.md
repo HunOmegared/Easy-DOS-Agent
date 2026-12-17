@@ -88,6 +88,7 @@ edahost put SB16.ZIP C:\SB16.ZIP     copy a file to DOS (old one backed up on th
 edahost get C:\AUTOEXEC.BAT a.bat    copy a file from DOS
 edahost rm C:\OLD.TXT                delete (backed up on the PC first)
 edahost mkdir C:\GAMES               create a directory
+edahost reboot                       restart the DOS machine, wait for the agent
 edahost -agent RETRO486 screen       pick a machine by name (or IP address)
 ```
 
@@ -124,7 +125,16 @@ servers.
 
 Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_type`, `dos_peek`,
 `dos_list_dir`, `dos_read_file`, `dos_write_file`, `dos_delete_file`,
-`dos_make_dir`, `dos_copy_to_dos`, `dos_copy_from_dos`.
+`dos_make_dir`, `dos_copy_to_dos`, `dos_copy_from_dos`, `dos_reboot`.
+
+To survive a restart (`dos_reboot`, or after changing `CONFIG.SYS`), load the
+packet driver, DHCP and `EDA` at the end of `AUTOEXEC.BAT`, e.g.:
+
+```
+C:\NE2000.COM 0x60 3 0x300
+C:\MTCP\DHCP.EXE
+C:\EDA\EDA.COM
+```
 
 Before a DOS file is changed or deleted, `edahost` saves the old version on
 the PC (`%AppData%\EasyDOSAgent\backups\<machine>\<date_time>\`, or the

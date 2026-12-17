@@ -135,6 +135,12 @@ operations are stateless and safe to repeat. Paths are 0-terminated, at most
 | 9 WRITE | offset (4), flags (1: bit 0 = create new), length (2), bytes, path | bytes written (2) |
 | 10 DELETE | path | - |
 | 11 MKDIR | path | - |
+| 12 REBOOT | - | - |
+
+REBOOT writes the DOS buffers (INT 21h/0Dh) and commits the SMARTDRV cache
+(INT 2Fh AX=4A10h BX=1), answers, and restarts on the second timer tick from
+then (warm boot flag 1234h; AT: keyboard controller reset FEh, else a jump to
+FFFF:0000).
 
 LIST returns at most 60 entries; when `more` is 1 the host asks again with
 `skip` set to the number it already has.

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 func init() {
@@ -224,6 +225,44 @@ var fileTools = []Tool{
 			return fmt.Sprintf("Copied %s (%d bytes) to %s.", p, len(data), local), nil
 		},
 	},
+}
+
+func init() {
+	tools = append(tools, Tool{
+		Name: "dos_reboot",
+		Description: "Restarts the DOS machine (warm boot, after writing the disk buffers) and waits until the " +
+			"agent is back, which needs EDA.COM in AUTOEXEC.BAT. Use it after changing CONFIG.SYS or AUTOEXEC.BAT. " +
+			"Ask the user first: a running program loses unsaved work.",
+		Params: []Param{agentParam,
+			{Name: "wait_s", Type: "integer", Description: "Seconds to wait for the agent to come back (10-300, default 120)."}},
+		Run: func(s *Selector, args map[string]any) (string, error) {
+			wait := 120
+			if v, ok := num(args, "wait_s"); ok {
+				wait = v
+			}
+			if wait < 10 || wait > 300 {
+				return "", errors.New("wait_s must be between 10 and 300")
+			}
+			a, err := fileAgent(s, args)
+			if err != nil {
+				return "", err
+			}
+			if _, err := a.fileCall(opReboot, nil); err != nil {
+				return "", err
+			}
+			start := time.Now()
+			time.Sleep(5 * time.Second) // the old agent is gone after two timer ticks
+			for time.Since(start) < time.Duration(wait)*time.Second {
+				if h, err := a.Hello(); err == nil {
+					return fmt.Sprintf("Restarted; the agent was back after %d seconds (%s).",
+						int(time.Since(start).Seconds()), h), nil
+				}
+				time.Sleep(time.Second)
+			}
+			return "", fmt.Errorf("the machine was restarted, but the agent did not come back within %d seconds "+
+				"(is EDA.COM in AUTOEXEC.BAT, after the packet driver and DHCP?)", wait)
+		},
+	})
 }
 
 // writeWithBackup saves the old file on the PC, writes the new one and reads

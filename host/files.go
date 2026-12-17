@@ -22,6 +22,7 @@ const (
 	opWrite  = 9
 	opDelete = 10
 	opMkdir  = 11
+	opReboot = 12
 
 	flagFiles = 4 // HELLO flag: file operations available
 

@@ -17,6 +17,8 @@
   safe to call (InDOS, critical error flag, INT 13h, INT 28h at the prompt);
   host tools and commands `ls`, `cat`, `get`, `put`, `rm`, `mkdir`, with a copy
   of every changed or deleted file saved on the PC and a read-back check.
+* `REBOOT` (`dos_reboot`, `edahost reboot`): flushes the disk buffers,
+  restarts, and the host waits until the agent is back.
 * The host follows an agent that restarted behind NAT (new address, same name).
 * `SCAN`: keys through the 8042 keyboard controller (D2h), so menus and games
   with their own INT 9 handler get them; `edahost type` uses it when the

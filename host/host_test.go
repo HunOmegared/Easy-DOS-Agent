@@ -28,6 +28,7 @@ type fakeAgent struct {
 	scans   []byte
 	files   map[string][]byte // nil = no file operations
 	dirs    map[string]bool
+	reboots int
 }
 
 func newFakeAgent(t *testing.T) *fakeAgent {
@@ -145,6 +146,12 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 		}
 		f.scans = append(f.scans, a[1:1+take]...)
 		return []byte{byte(take), 127}
+	case opReboot:
+		if f.files == nil {
+			f.status = 6
+		}
+		f.reboots++
+		return nil
 	case opList, opRead, opWrite, opDelete, opMkdir:
 		return f.fileOp(op, a)
 	case opKeys:
@@ -691,5 +698,16 @@ func TestCallHomeAfterRestart(t *testing.T) {
 	}
 	if a.Addr.Port != f2.addr().Port {
 		t.Fatalf("still at %v, new agent at %v", a.Addr, f2.addr())
+	}
+}
+
+func TestReboot(t *testing.T) {
+	f := newFakeAgent(t)
+	f.files = map[string][]byte{}
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	out, err := findTool("dos_reboot").Run(s, map[string]any{"wait_s": 10.0})
+	if err != nil || f.reboots != 1 || !strings.Contains(out, "agent was back after 5 seconds") {
+		t.Fatalf("reboot: %q %v (%d)", out, err, f.reboots)
 	}
 }

@@ -108,6 +108,7 @@ rclient   dd    0               ; receiver for the frame being delivered
 rclient_h dw    0
 rx_handle dw    0               ; driver handle the frame in rxbuf came in on
 rmode     db    0               ; 0 none, 1 frame goes to rxbuf, 2 straight to a client
+reboot_due db   0               ; ticks until the restart asked for with REBOOT
 
 pkt_call:                       ; call the real driver; DS and ES are kept
         push    ds              ; (driver_info returns its name in DS:SI,
@@ -400,6 +401,12 @@ forward_rx:
 int08:
         pushf
         call    far [cs:old08]
+        cmp     byte [cs:reboot_due],0
+        je      .noboot
+        dec     byte [cs:reboot_due]
+        jnz     .noboot
+        jmp     do_reboot
+.noboot:
         push    ax
         xor     ah,ah                           ; AH = 1 if there is work
         cmp     byte [cs:rx_state],1
@@ -715,7 +722,7 @@ do_ip:
         je      op_scan
         cmp     al,7
         jb      .unk
-        cmp     al,11
+        cmp     al,12
         ja      .unk
         jmp     op_file
 .unk:   mov     byte [txbuf+48],1               ; unknown operation
@@ -924,7 +931,11 @@ op_file:
         jne     .m
         call    f_delete
         jmp     short .done
-.m:     call    f_mkdir
+.m:     cmp     al,11
+        jne     .b
+        call    f_mkdir
+        jmp     short .done
+.b:     call    f_reboot
 .done:  call    dos_leave
         jmp     reply
 
@@ -1215,6 +1226,34 @@ f_write:
         int     21h
         pop     ax
         jmp     dos_error
+
+; REBOOT: flush the disk buffers (DOS and SMARTDRV), answer, and restart on
+; the second timer tick from now, so the reply is on its way first.
+f_reboot:
+        mov     ah,0Dh                          ; DOS: write all buffers
+        int     21h
+        mov     ax,4A10h                        ; SMARTDRV: commit the cache
+        mov     bx,1
+        int     2Fh
+        mov     byte [reboot_due],2
+        ret
+
+do_reboot:                                      ; from the timer, never returns
+        cli
+        mov     ax,40h
+        mov     ds,ax
+        mov     word [72h],1234h                ; warm boot: no memory test
+        cmp     byte [cs:has_kbc],0
+        je      .bios
+        mov     cx,4000
+.w:     in      al,64h                          ; AT: pulse the reset line
+        test    al,2
+        loopnz  .w
+        mov     al,0FEh
+        out     64h,al
+        mov     cx,8000
+.h:     loop    .h
+.bios:  jmp     0FFFFh:0000h                    ; PC/XT, or if that did not work
 
 ; DELETE path, MKDIR path
 f_delete:
