@@ -28,7 +28,10 @@ DEFPORT   equ   6510            ; UDP port
 STACKSZ   equ   384
 BEACON_TICKS equ 18
 SQSIZE    equ   128             ; scan code queue, power of two, < 256
-FEEDMAX   equ   24              ; scan codes fed per timer tick at most             ; call-home beacon about once a second
+FEEDMAX   equ   24              ; scan codes fed per timer tick at most
+HOLDMAX   equ   90              ; ticks a file request may wait for DOS (5 s)
+MAXLIST   equ   60              ; directory entries per reply
+MAXPATH   equ   128             ; call-home beacon about once a second
 
 start:  jmp     init
 
@@ -69,6 +72,22 @@ has_kbc   db    0               ; 1 = AT keyboard controller: SCAN can inject
 sq_head   db    0               ; scan code queue (ring of SQSIZE bytes)
 sq_tail   db    0
 sq        times SQSIZE db 0
+indos_ptr dd    0               ; InDOS flag (ErrorMode is the byte before it)
+in13      db    0               ; inside INT 13h (BIOS disk)
+in28      db    0               ; working from INT 28h (DOS idle at the prompt)
+keep_rx   db    0               ; 1 = request waits for DOS, keep the frame
+hold_ticks db   0
+has_files db    0               ; DOS 3.10 or newer: file operations allowed
+req_ptr   dw    0               ; start of the request payload
+fl_skip   dw    0
+fl_more   db    0
+old13     dd    0
+old28     dd    0
+old23     dd    0
+old24     dd    0
+save_psp  dw    0
+save_dta  dd    0
+dta       times 44 db 0
 have_hmac db    0               ; host MAC known (from ARP)
 beacon_cnt db   1
 host_ip   times 4 db 0
@@ -169,9 +188,17 @@ int08:
         pop     ax
         jnz     .out
         mov     byte [cs:busy],1
-        mov     [cs:save_ss],ss                 ; own stack
+        call    run_work
+        mov     byte [cs:busy],0
+.out:   iret
+
+; run_work: call work on the agent's own stack, every register kept.
+; Caller has set busy=1.
+run_work:
+        push    ax                              ; on the caller's stack
+        cli
+        mov     [cs:save_ss],ss
         mov     [cs:save_sp],sp
-        push    ax
         mov     ax,cs
         mov     ss,ax
         mov     sp,stack_top
@@ -197,12 +224,41 @@ int08:
         pop     dx
         pop     cx
         pop     bx
-        mov     ss,[cs:save_ss]                 ; AX was saved on the old stack
+        mov     ss,[cs:save_ss]
         mov     sp,[cs:save_sp]
-        sub     sp,2
         pop     ax
+        ret
+
+; ----------------------------------------------------------------------------
+;  INT 28h: DOS is idle (waiting for a key at the prompt). File requests that
+;  wait for DOS can run here, as PRINT.COM does.
+; ----------------------------------------------------------------------------
+int28:
+        pushf
+        call    far [cs:old28]
+        cmp     byte [cs:rx_state],2
+        jne     .out
+        cmp     byte [cs:busy],0
+        jne     .out
+        mov     byte [cs:busy],1
+        mov     byte [cs:in28],1
+        call    run_work
+        mov     byte [cs:in28],0
         mov     byte [cs:busy],0
 .out:   iret
+
+; ----------------------------------------------------------------------------
+;  INT 13h: count BIOS disk calls, so the timer never calls DOS in the middle
+;  of one (some programs call INT 13h directly).
+; ----------------------------------------------------------------------------
+int13:
+        inc     byte [cs:in13]
+        pushf
+        call    far [cs:old13]
+        pushf
+        dec     byte [cs:in13]
+        popf
+        retf    2
 
 ; ----------------------------------------------------------------------------
 ;  INT 2Fh: installation check. AH=MUXID AL=0 -> AL=FFh BX='DA' ES=segment
@@ -241,7 +297,11 @@ process:
 .ip:    cmp     ax,0008h                        ; IPv4
         jne     .free
         call    do_ip
-.free:  mov     byte [rx_state],0
+.free:  cmp     byte [keep_rx],0
+        jne     .keep
+        mov     byte [rx_state],0
+        ret
+.keep:  mov     byte [keep_rx],0                ; try again later
         ret
 
 ; --- ARP: answer requests for our address -----------------------------------
@@ -370,6 +430,7 @@ do_ip:
         movsw
         pop     si
         add     si,8                            ; request payload
+        mov     [req_ptr],si
         cmp     word [si],'ED'
         jne     ip_ret
         cmp     byte [si+2],PROTO
@@ -398,7 +459,12 @@ do_ip:
         je      op_keys
         cmp     al,6
         je      op_scan
-        mov     byte [txbuf+48],1               ; unknown operation
+        cmp     al,7
+        jb      .unk
+        cmp     al,11
+        ja      .unk
+        jmp     op_file
+.unk:   mov     byte [txbuf+48],1               ; unknown operation
 reply:
         mov     cx,di
         sub     cx,txbuf+42
@@ -424,8 +490,10 @@ hello_data:                                     ; writes the HELLO data at DI
         stosb
         mov     ax,[dosver]
         stosw
-        mov     al,[has_kbc]                    ; flags: bit 0 = call-home mode,
-        shl     al,1                            ;        bit 1 = SCAN available
+        mov     al,[has_files]                  ; flags: bit 0 = call-home mode,
+        shl     al,1                            ;        bit 1 = SCAN available,
+        or      al,[has_kbc]                    ;        bit 2 = file operations
+        shl     al,1
         or      al,[host_mode]
         stosb
         mov     ax,[rxcount]
@@ -555,6 +623,361 @@ op_keys:
         mov     al,dl
         stosb
         jmp     reply
+
+;  ---------------------------------------------------------------------------
+;  File operations (7 LIST, 8 READ, 9 WRITE, 10 DELETE, 11 MKDIR). They call
+;  DOS, so they run only when that is safe; until then the frame is kept and
+;  tried again on the next tick or INT 28h. AL = operation, SI = arguments.
+;  Errors: status 4 = DOS stayed busy, 5 = DOS error (data: error code),
+;  6 = DOS older than 3.10.
+;  ---------------------------------------------------------------------------
+op_file:
+        cmp     byte [has_files],0
+        jne     .v
+        mov     byte [txbuf+48],6
+        jmp     reply
+.v:     push    ax
+        call    dos_safe
+        pop     ax
+        jnc     .go
+        cmp     byte [in28],0                   ; count timer ticks only
+        jne     .wait
+        inc     byte [hold_ticks]
+        cmp     byte [hold_ticks],HOLDMAX
+        jb      .wait
+        mov     byte [hold_ticks],0
+        mov     byte [txbuf+48],4               ; DOS stayed busy
+        jmp     reply
+.wait:  mov     byte [keep_rx],1                ; no reply yet
+        ret
+.go:    mov     byte [hold_ticks],0
+        push    ax
+        call    dos_enter
+        pop     ax
+        cmp     al,7
+        jne     .r
+        call    f_list
+        jmp     short .done
+.r:     cmp     al,8
+        jne     .w
+        call    f_read
+        jmp     short .done
+.w:     cmp     al,9
+        jne     .d
+        call    f_write
+        jmp     short .done
+.d:     cmp     al,10
+        jne     .m
+        call    f_delete
+        jmp     short .done
+.m:     call    f_mkdir
+.done:  call    dos_leave
+        jmp     reply
+
+; dos_safe: CF=0 if DOS may be called now. From INT 28h InDOS may be 1
+; (DOS waits for a key); from the timer it must be 0 and no INT 13h running.
+dos_safe:
+        les     bx,[indos_ptr]
+        mov     al,[es:bx]
+        push    cs
+        pop     es
+        cmp     byte [in28],0
+        je      .timer
+        cmp     al,1
+        ja      .no
+        jmp     short .err
+.timer: or      al,al
+        jnz     .no
+        cmp     byte [in13],0
+        jne     .no
+.err:   push    ds
+        lds     bx,[indos_ptr]
+        mov     al,[bx-1]                       ; ErrorMode (critical error)
+        pop     ds
+        or      al,al
+        jnz     .no
+        clc
+        ret
+.no:    stc
+        ret
+
+; dos_enter / dos_leave: our own PSP, DTA, Ctrl-C and critical error handlers
+; while we use DOS; everything of the interrupted program is put back after.
+dos_enter:
+        mov     ah,51h
+        int     21h
+        mov     [save_psp],bx
+        mov     bx,cs
+        mov     ah,50h
+        int     21h
+        mov     ah,2Fh
+        int     21h
+        mov     [save_dta],bx
+        mov     [save_dta+2],es
+        push    cs
+        pop     es
+        mov     dx,dta
+        mov     ah,1Ah
+        int     21h
+        push    es
+        xor     ax,ax
+        mov     es,ax
+        cli
+        mov     ax,[es:23h*4]
+        mov     [old23],ax
+        mov     ax,[es:23h*4+2]
+        mov     [old23+2],ax
+        mov     ax,[es:24h*4]
+        mov     [old24],ax
+        mov     ax,[es:24h*4+2]
+        mov     [old24+2],ax
+        mov     word [es:23h*4],int23
+        mov     [es:23h*4+2],cs
+        mov     word [es:24h*4],int24
+        mov     [es:24h*4+2],cs
+        sti
+        pop     es
+        ret
+
+dos_leave:
+        push    es
+        xor     ax,ax
+        mov     es,ax
+        cli
+        mov     ax,[old23]
+        mov     [es:23h*4],ax
+        mov     ax,[old23+2]
+        mov     [es:23h*4+2],ax
+        mov     ax,[old24]
+        mov     [es:24h*4],ax
+        mov     ax,[old24+2]
+        mov     [es:24h*4+2],ax
+        sti
+        pop     es
+        push    ds
+        lds     dx,[save_dta]
+        mov     ah,1Ah
+        int     21h
+        pop     ds
+        mov     bx,[save_psp]
+        mov     ah,50h
+        int     21h
+        ret
+
+int23:  iret                                    ; no Ctrl-C while we work
+int24:  mov     al,3                            ; critical error: fail the call
+        iret
+
+; path_at: SI = 0-terminated path inside the request. CF=1 if it is not
+; terminated before the end of the request or is too long. DX = path.
+path_at:
+        mov     dx,si
+        mov     cx,[req_ptr]
+        add     cx,[req_len]                    ; end of the request
+        sub     cx,si
+        jbe     .bad
+        cmp     cx,MAXPATH
+        jbe     .s
+        mov     cx,MAXPATH
+.s:     push    di
+        push    es
+        push    cs
+        pop     es
+        mov     di,si
+        xor     al,al
+        repne   scasb
+        pop     es
+        pop     di
+        jne     .bad
+        clc
+        ret
+.bad:   stc
+        ret
+
+dos_error:                                      ; AL = DOS error code
+        mov     byte [txbuf+48],5
+        mov     di,txbuf+49
+        stosb
+        ret
+
+file_bad:
+        mov     byte [txbuf+48],2
+        mov     di,txbuf+49
+        ret
+
+; LIST skip(2) attr(1) pattern -> n(1) more(1) n x [attr time date size(4) name(13)]
+f_list:
+        mov     ax,[req_len]
+        cmp     ax,6+4
+        jb      file_bad
+        mov     ax,[si]
+        mov     [fl_skip],ax
+        mov     cl,[si+2]
+        xor     ch,ch
+        add     si,3
+        push    cx
+        call    path_at
+        pop     cx
+        jc      file_bad
+        mov     ah,4Eh                          ; find first
+        int     21h
+        mov     bx,di                           ; BX = n, more (MOV and
+        mov     word [di],0                     ; LEA keep the carry flag)
+        lea     di,[di+2]
+        jnc     .skip
+        cmp     ax,18                           ; no (more) files
+        je      .ok
+        cmp     ax,2
+        je      .ok
+        jmp     dos_error
+.skip:  mov     cx,[fl_skip]
+.sk:    jcxz    .take
+        push    cx
+        mov     ah,4Fh
+        int     21h
+        pop     cx
+        jc      .ok
+        dec     cx
+        jmp     short .sk
+.take:  xor     cx,cx
+.e:     mov     si,dta+21                       ; attr, time, date, size, name
+        movsb
+        movsw
+        movsw
+        movsw
+        movsw
+        push    cx
+        mov     cx,13
+        rep     movsb
+        pop     cx
+        inc     cx
+        cmp     cx,MAXLIST
+        jae     .full
+        push    cx
+        mov     ah,4Fh
+        int     21h
+        pop     cx
+        jnc     .e
+        jmp     short .fin
+.full:  mov     byte [bx+1],1                   ; maybe more: ask again with skip
+.fin:   mov     [bx],cl
+.ok:    ret
+
+; READ offset(4) len(2) path -> offset(4) size(4) count(2) data
+f_read:
+        cmp     word [req_len],6+7
+        jb      file_bad
+        mov     cx,[si+4]
+        cmp     cx,MAXPEEK
+        ja      file_bad
+        push    si
+        add     si,6
+        call    path_at
+        pop     si
+        jc      file_bad
+        mov     ax,3D00h                        ; open for reading
+        int     21h
+        jnc     .op
+        jmp     dos_error
+.op:    mov     bx,ax
+        mov     ax,4202h                        ; size: seek to the end
+        xor     cx,cx
+        xor     dx,dx
+        int     21h
+        jc      .err
+        mov     [di+4],ax
+        mov     [di+6],dx
+        mov     ax,[si]                         ; offset
+        mov     [di],ax
+        mov     dx,ax
+        mov     ax,[si+2]
+        mov     [di+2],ax
+        mov     cx,ax
+        mov     ax,4200h
+        int     21h
+        jc      .err
+        mov     cx,[si+4]
+        lea     dx,[di+10]
+        mov     ah,3Fh
+        int     21h
+        jc      .err
+        mov     [di+8],ax
+        add     di,10
+        add     di,ax
+        mov     ah,3Eh
+        int     21h
+        ret
+.err:   push    ax
+        mov     ah,3Eh
+        int     21h
+        pop     ax
+        jmp     dos_error
+
+; WRITE offset(4) flags(1) len(2) data path -> written(2)
+; flags bit 0: create the file new (offset must be 0)
+f_write:
+        cmp     word [req_len],6+8
+        jb      .bad
+        mov     cx,[si+5]                       ; data length
+        cmp     cx,MAXPEEK
+        ja      .bad
+        push    si
+        add     si,7
+        add     si,cx                           ; path after the data
+        call    path_at
+        pop     si
+        jc      .bad
+        test    byte [si+4],1
+        jz      .open
+        mov     ah,3Ch                          ; create (or truncate)
+        xor     cx,cx
+        int     21h
+        jmp     short .opened
+.bad:   jmp     file_bad
+.open:  mov     ax,3D01h                        ; open for writing
+        int     21h
+.opened:
+        jnc     .op
+        jmp     dos_error
+.op:    mov     bx,ax
+        mov     dx,[si]
+        mov     cx,[si+2]
+        mov     ax,4200h
+        int     21h
+        jc      .err
+        mov     cx,[si+5]
+        lea     dx,[si+7]
+        mov     ah,40h
+        int     21h
+        jc      .err
+        stosw                                   ; bytes written
+        mov     ah,3Eh
+        int     21h
+        jnc     .ok
+        jmp     dos_error
+.ok:    ret
+.err:   push    ax
+        mov     ah,3Eh
+        int     21h
+        pop     ax
+        jmp     dos_error
+
+; DELETE path, MKDIR path
+f_delete:
+        mov     ah,41h
+        jmp     short f_pathcall
+f_mkdir:
+        mov     ah,39h
+f_pathcall:
+        push    ax
+        call    path_at
+        pop     ax
+        jc      .bad
+        int     21h
+        jnc     .ok
+        jmp     dos_error
+.ok:    ret
+.bad:   jmp     file_bad
 
 ; SCAN n, n bytes: scan codes (set 1, with E0 prefixes) to type through the
 ; keyboard controller, so that programs with their own INT 9 handler get them
@@ -899,6 +1322,19 @@ init:
         mov     ah,30h
         int     21h
         mov     [dosver],ax
+        cmp     al,3                            ; files need DOS 3.10+
+        ja      .files
+        jb      .nofiles
+        cmp     ah,10
+        jb      .nofiles
+.files: mov     byte [has_files],1
+.nofiles:
+        mov     ah,34h                          ; InDOS flag
+        int     21h
+        mov     [indos_ptr],bx
+        mov     [indos_ptr+2],es
+        push    cs
+        pop     es
 
         cmp     byte [kbd_bios],0               ; keyboard controller?
         jne     .nokbc
@@ -966,6 +1402,22 @@ init:
         mov     dx,int2f
         mov     ax,252Fh
         int     21h
+        mov     ax,3513h
+        int     21h
+        mov     [old13],bx
+        mov     [old13+2],es
+        mov     ax,3528h
+        int     21h
+        mov     [old28],bx
+        mov     [old28+2],es
+        push    cs
+        pop     es
+        mov     dx,int13
+        mov     ax,2513h
+        int     21h
+        mov     dx,int28
+        mov     ax,2528h
+        int     21h
 
         mov     es,[2Ch]                        ; free the environment
         mov     ah,49h
@@ -991,6 +1443,16 @@ uninstall:                                      ; ES = resident segment
         mov     ax,es
         cmp     ax,[res_seg]
         jne     .cant
+        mov     ax,3513h
+        int     21h
+        mov     ax,es
+        cmp     ax,[res_seg]
+        jne     .cant
+        mov     ax,3528h
+        int     21h
+        mov     ax,es
+        cmp     ax,[res_seg]
+        jne     .cant
         mov     es,[res_seg]
         mov     byte [es:ready],0
         mov     al,[es:pktvec]
@@ -1003,6 +1465,16 @@ uninstall:                                      ; ES = resident segment
         push    ds
         lds     dx,[es:old2f]
         mov     ax,252Fh
+        int     21h
+        pop     ds
+        push    ds
+        lds     dx,[es:old13]
+        mov     ax,2513h
+        int     21h
+        pop     ds
+        push    ds
+        lds     dx,[es:old28]
+        mov     ax,2528h
         int     21h
         pop     ds
         mov     bx,[es:h_ip]                    ; release_type
@@ -1598,7 +2070,7 @@ msg_noip    db  'No IP address. Give /IP:a.b.c.d or set MTCPCFG (run DHCP first)
 msg_nodrv   db  'No packet driver found (INT 60h-80h). Load the card',27h,'s packet driver first.',13,10,'$'
 msg_notether db 'The packet driver is not an Ethernet driver.',13,10,'$'
 msg_access  db  'The packet driver refused the IP or ARP type (already in use?).',13,10,'$'
-msg_cant    db  'Cannot remove: another program has hooked INT 08h or 2Fh after the agent.',13,10,'$'
+msg_cant    db  'Cannot remove: another program has hooked INT 08h, 13h, 28h or 2Fh after the agent.',13,10,'$'
 msg_removed db  'Agent removed from memory.',13,10,'$'
 msg_ip      db  'Listening on $'
 msg_port    db  ' UDP port $'

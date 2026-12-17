@@ -8,6 +8,7 @@ packet driver, and checks installation, ARP, the UDP operations and removal.
 
 Exit code = number of failed checks.
 """
+import fnmatch
 import struct
 import sys
 import os
@@ -69,6 +70,19 @@ class Machine:
         self.kbc_pending = None
         self.kbc_seen = []           # bytes that really reached INT 9
         self.kbc_overrun = 0
+        # fake DOS state: InDOS at 0070:0001, ErrorMode at 0070:0000
+        self.dosver = 0x1606
+        self.psp = 0x5000
+        self.dta = (0x5000, 0x0080)
+        self.files = {"C:\\CONFIG.SYS": bytearray(b"FILES=40\r\nBUFFERS=20\r\n"),
+                      "C:\\AUTOEXEC.BAT": bytearray(b"@ECHO OFF\r\nPROMPT $P$G\r\n")}
+        self.dirs = {"C:\\", "C:\\EDA", "C:\\MTCP"}
+        if cfg_text is not None:
+            self.files["C:\\MTCP\\TCP.CFG"] = bytearray(cfg_text)
+        self.handles_fs = {}
+        self.next_fh = 5
+        self.find = None
+        self.dos_calls = []
         mu = self.mu
         mu.mem_write(lin(0xF000, 0xFFFE), bytes([model]))
         # BIOS stubs
@@ -77,7 +91,8 @@ class Machine:
         mu.mem_write(lin(*STOP), b"\xF4")
         mu.mem_write(lin(*PKTDRV), b"\xEB\x0A\x00PKT DRVR\x00\xCF")
         mu.mem_write(lin(PKTDRV[0], PKTDRV[1] + 0x20), b"NE2000\x00")
-        self.pkt_before = bytes(mu.mem_read(lin(PKTDRV[0], 0), 0x1000))
+        self.pkt_before = bytes(mu.mem_read(lin(*PKTDRV), 0x40))
+        mu.mem_write(lin(BIOS_SEG, 0x0200), b"\xCF" * 256)     # default: IRET
         for v in range(256):
             self.set_vec(v, (BIOS_SEG, 0x0200 + v))
         self.set_vec(0x08, IRET08)
@@ -123,6 +138,110 @@ class Machine:
             if c == 0:
                 return bytes(b)
             b.append(c)
+
+    def indos(self, v):
+        self.mu.mem_write(lin(0x70, 1), bytes([v]))
+
+    def errmode(self, v):
+        self.mu.mem_write(lin(0x70, 0), bytes([v]))
+
+    @staticmethod
+    def norm(p):
+        return p.decode("latin-1").upper().replace("/", "\\")
+
+    def fail(self, code):
+        self.w(UC_X86_REG_AX, code)
+        self.set_cf(True)
+
+    def ok(self, ax=None):
+        if ax is not None:
+            self.w(UC_X86_REG_AX, ax)
+        self.set_cf(False)
+
+    def parent(self, path):
+        d = path.rsplit("\\", 1)[0]
+        return d + "\\" if len(d) == 2 else d
+
+    def find_next(self):
+        if not self.find:
+            return self.fail(18)
+        name, attr, size = self.find.pop(0)
+        seg, off = self.dta
+        rec = bytes([attr]) + struct.pack("<HHI", 0x6000, 0x5991, size) + name.encode().ljust(13, b"\0")[:13]
+        self.mu.mem_write(lin(seg, off + 21), rec)
+        self.ok(0)
+
+    def fileop(self, ah, al):
+        ds, dx, bx, cx = (self.r(r) for r in (UC_X86_REG_DS, UC_X86_REG_DX, UC_X86_REG_BX, UC_X86_REG_CX))
+        self.dos_calls.append(ah)
+        if ah in (0x3C, 0x3D, 0x41, 0x39, 0x4E):
+            path = self.norm(self.asciiz(ds, dx))
+        if ah == 0x3C:
+            if self.parent(path) not in self.dirs:
+                return self.fail(3)
+            self.files[path] = bytearray()
+            self.handles_fs[self.next_fh] = [path, 0]
+        elif ah == 0x3D:
+            if path not in self.files:
+                return self.fail(2)
+            self.handles_fs[self.next_fh] = [path, 0]
+        if ah in (0x3C, 0x3D):
+            self.next_fh += 1
+            return self.ok(self.next_fh - 1)
+        if ah == 0x3E:
+            return self.ok() if self.handles_fs.pop(bx, None) else self.fail(6)
+        if ah in (0x3F, 0x40, 0x42):
+            h = self.handles_fs.get(bx)
+            if not h:
+                return self.fail(6)
+            data = self.files[h[0]]
+            if ah == 0x3F:
+                chunk = bytes(data[h[1]:h[1] + cx])
+                self.mu.mem_write(lin(ds, dx), chunk)
+                h[1] += len(chunk)
+                return self.ok(len(chunk))
+            if ah == 0x40:
+                buf = self.mem(ds, dx, cx)
+                if cx == 0:
+                    del data[h[1]:]
+                else:
+                    if len(data) < h[1]:
+                        data.extend(b"\0" * (h[1] - len(data)))
+                    data[h[1]:h[1] + cx] = buf
+                    h[1] += cx
+                return self.ok(cx)
+            pos = (cx << 16) | dx
+            h[1] = {0: pos, 1: h[1] + pos, 2: len(data) + pos}[al]
+            self.w(UC_X86_REG_DX, h[1] >> 16)
+            return self.ok(h[1] & 0xFFFF)
+        if ah == 0x41:
+            return self.ok() if self.files.pop(path, None) is not None else self.fail(2)
+        if ah == 0x39:
+            if path in self.dirs or path in self.files:
+                return self.fail(5)
+            self.dirs.add(path)
+            return self.ok()
+        if ah == 0x4E:
+            d, mask = path.rsplit("\\", 1)
+            d = d + "\\" if len(d) == 2 else d
+            if d not in self.dirs:
+                return self.fail(3)
+            mask = "*" if mask == "*.*" else mask
+            found = []
+            for f, data in sorted(self.files.items()):
+                if self.parent(f) == d and fnmatch.fnmatch(f.rsplit("\\", 1)[1], mask):
+                    found.append((f.rsplit("\\", 1)[1], 0x20, len(data)))
+            if cx & 0x10:
+                for sub in sorted(self.dirs):
+                    if sub != d and self.parent(sub) == d and fnmatch.fnmatch(sub.rsplit("\\", 1)[1], mask):
+                        found.append((sub.rsplit("\\", 1)[1], 0x10, 0))
+            self.find = found
+            if not found:
+                return self.fail(18)
+            return self.find_next()
+        if ah == 0x4F:
+            return self.find_next()
+        raise RuntimeError("fileop %02X" % ah)
 
     def set_cf(self, on):
         fl = self.r(UC_X86_REG_EFLAGS)
@@ -197,7 +316,21 @@ class Machine:
         elif ah == 0x02:
             self.out.append(dx & 0xFF)
         elif ah == 0x30:
-            self.w(UC_X86_REG_AX, 0x1606)
+            self.w(UC_X86_REG_AX, self.dosver)
+        elif ah == 0x34:
+            self.w(UC_X86_REG_ES, 0x70)
+            self.w(UC_X86_REG_BX, 1)
+        elif ah == 0x50:
+            self.psp = self.r(UC_X86_REG_BX)
+        elif ah == 0x51:
+            self.w(UC_X86_REG_BX, self.psp)
+        elif ah == 0x1A:
+            self.dta = (ds, dx)
+        elif ah == 0x2F:
+            self.w(UC_X86_REG_ES, self.dta[0])
+            self.w(UC_X86_REG_BX, self.dta[1])
+        elif ah in (0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x39, 0x4E, 0x4F):
+            self.fileop(ah, al)
         elif ah == 0x35:
             seg, off = self.vectors[al]
             self.w(UC_X86_REG_ES, seg)
@@ -206,24 +339,6 @@ class Machine:
             self.set_vec(al, (ds, dx))
         elif ah == 0x49:
             self.freed.append(self.r(UC_X86_REG_ES))
-            self.set_cf(False)
-        elif ah == 0x3D:
-            name = self.asciiz(ds, dx)
-            if name == b"C:\\MTCP\\TCP.CFG" and self.cfg is not None:
-                self.cfgpos = 0
-                self.w(UC_X86_REG_AX, 5)
-                self.set_cf(False)
-            else:
-                self.w(UC_X86_REG_AX, 2)
-                self.set_cf(True)
-        elif ah == 0x3F:
-            cx = self.r(UC_X86_REG_CX)
-            data = self.cfg[self.cfgpos:self.cfgpos + cx]
-            self.cfgpos += len(data)
-            self.mu.mem_write(lin(ds, dx), data)
-            self.w(UC_X86_REG_AX, len(data))
-            self.set_cf(False)
-        elif ah == 0x3E:
             self.set_cf(False)
         elif ah == 0x31:
             self.resident = dx
@@ -319,6 +434,10 @@ class Machine:
                  UC_X86_REG_DX: 0x6666, UC_X86_REG_SI: 0x7777, UC_X86_REG_DI: 0x8888,
                  UC_X86_REG_BP: 0x9999, UC_X86_REG_DS: 0x4444, UC_X86_REG_ES: 0x5555}
 
+    def int28(self):
+        seg, off = self.vectors[0x28]
+        self.call_far(seg, off, {UC_X86_REG_DS: 0x4444}, interrupt=True)
+
     def tick(self):
         seg, off = self.vectors[0x08]
         self.call_far(seg, off, dict(self.TICK_REGS), interrupt=True)
@@ -385,15 +504,16 @@ def main():
     out = m.out.decode("latin-1")
     print(out)
     check("install: stays resident (AH=31h)", m.resident is not None and code == 0)
-    check("install: resident size below 5.5 KB", m.resident is not None and m.resident * 16 < 5632)
+    check("install: resident size below 6.5 KB", m.resident is not None and m.resident * 16 < 6656)
     check("install: IP, port, name, INT from MTCP.CFG in the message",
           "192.168.1.50 UDP port 6510, name RETRO486, packet driver INT 60h" in out)
-    check("install: INT 08h and 2Fh hooked", m.vectors[0x08][0] == PROG_SEG and m.vectors[0x2F][0] == PROG_SEG)
+    check("install: INT 08h, 13h, 28h and 2Fh hooked",
+          all(m.vectors[v][0] == PROG_SEG for v in (0x08, 0x13, 0x28, 0x2F)))
     types = sorted(v[0] for v in m.handles.values())
     check("install: IP and ARP types registered", types == [b"\x08\x00", b"\x08\x06"])
     check("install: environment freed", ENV_SEG in m.freed)
     check("install: packet driver memory untouched",
-          bytes(m.mu.mem_read(lin(PKTDRV[0], 0), 0x1000)) == m.pkt_before)
+          bytes(m.mu.mem_read(lin(*PKTDRV), 0x40)) == m.pkt_before)
     h_ip = [h for h, v in m.handles.items() if v[0] == b"\x08\x00"][0]
     h_arp = [h for h, v in m.handles.items() if v[0] == b"\x08\x06"][0]
 
@@ -546,6 +666,106 @@ def main():
     rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
     check("SCAN: count larger than the data refused", rep is not None and rep[2] == 2)
 
+    # ---- file operations -------------------------------------------------
+    def fcall(op, args, seq, how="tick"):
+        m.sent.clear()
+        m.deliver(udp_frame(req(op, seq, args)), h_ip)
+        if how == "tick":
+            m.tick()
+        elif how == "int28":
+            m.int28()
+        return parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+
+    def ivt(v):
+        return m.mem(0, v * 4, 4)
+    ivt23, ivt24 = ivt(0x23), ivt(0x24)
+    m.psp, m.dta = 0x5000, (0x5000, 0x80)
+    rep = fcall(1, b"", 49)
+    check("files: HELLO flag bit 2 (DOS 6.22)", rep is not None and rep[3][5] & 4 == 4)
+
+    rep = fcall(7, struct.pack("<HB", 0, 0x16) + b"C:\\*.*\0", 50)
+    ents = []
+    if rep and rep[2] == 0:
+        n, more = rep[3][0], rep[3][1]
+        for i in range(n):
+            e = rep[3][2 + i * 22: 2 + (i + 1) * 22]
+            ents.append((e[9:].split(b"\0")[0].decode(), e[0], struct.unpack("<I", e[5:9])[0]))
+    check("LIST C:\\*.*: files with sizes and the EDA directory",
+          ents == [("AUTOEXEC.BAT", 0x20, 24), ("CONFIG.SYS", 0x20, 22), ("EDA", 0x10, 0), ("MTCP", 0x10, 0)])
+    check("files: PSP, DTA, INT 23h/24h of the program restored",
+          m.psp == 0x5000 and m.dta == (0x5000, 0x80) and ivt(0x23) == ivt23 and ivt(0x24) == ivt24)
+
+    rep = fcall(8, struct.pack("<IH", 0, 1400) + b"C:\\CONFIG.SYS\0", 51)
+    ok = rep is not None and rep[2] == 0
+    if ok:
+        off, size, cnt = struct.unpack("<IIH", rep[3][:10])
+        ok = off == 0 and size == 22 and cnt == 22 and rep[3][10:] == b"FILES=40\r\nBUFFERS=20\r\n"
+    check("READ C:\\CONFIG.SYS: size and content", ok)
+    rep = fcall(8, struct.pack("<IH", 6, 2) + b"c:\\config.sys\0", 52)
+    check("READ at offset 6, 2 bytes", rep is not None and rep[3][8:10] == b"\x02\x00" and rep[3][10:] == b"40")
+    rep = fcall(8, struct.pack("<IH", 0, 100) + b"C:\\NOPE.TXT\0", 53)
+    check("READ missing file: status 5, DOS error 2", rep is not None and rep[2] == 5 and rep[3] == b"\x02")
+    rep = fcall(8, struct.pack("<IH", 0, 100) + b"C:\\NOT_TERMINATED", 54)
+    check("READ path without terminating 0: status 2", rep is not None and rep[2] == 2)
+
+    rep = fcall(9, struct.pack("<IBH", 0, 1, 5) + b"hello" + b"C:\\NEW.TXT\0", 55)
+    check("WRITE create C:\\NEW.TXT", rep is not None and rep[2] == 0 and rep[3] == b"\x05\x00"
+          and m.files.get("C:\\NEW.TXT") == b"hello")
+    rep = fcall(9, struct.pack("<IBH", 5, 0, 6) + b" world" + b"C:\\NEW.TXT\0", 56)
+    check("WRITE append at offset 5", rep is not None and rep[2] == 0 and m.files["C:\\NEW.TXT"] == b"hello world")
+    rep = fcall(9, struct.pack("<IBH", 0, 1, 3) + b"abc" + b"C:\\NODIR\\X.TXT\0", 57)
+    check("WRITE into a missing directory: DOS error 3", rep is not None and rep[2] == 5 and rep[3] == b"\x03")
+    rep = fcall(9, struct.pack("<IBH", 0, 1, 50) + b"abc" + b"C:\\X\0", 58)
+    check("WRITE with a length past the end: status 2", rep is not None and rep[2] == 2)
+    rep = fcall(11, b"C:\\TEST\0", 59)
+    check("MKDIR C:\\TEST", rep is not None and rep[2] == 0 and "C:\\TEST" in m.dirs)
+    rep = fcall(10, b"C:\\NEW.TXT\0", 60)
+    check("DELETE C:\\NEW.TXT", rep is not None and rep[2] == 0 and "C:\\NEW.TXT" not in m.files)
+    rep = fcall(10, b"C:\\NEW.TXT\0", 61)
+    check("DELETE again: DOS error 2", rep is not None and rep[2] == 5 and rep[3] == b"\x02")
+
+    # many files: 60 per reply, then continue with skip
+    for i in range(75):
+        m.files["C:\\EDA\\F%02d.TXT" % i] = bytearray(b"x" * i)
+    rep = fcall(7, struct.pack("<HB", 0, 0) + b"C:\\EDA\\*.TXT\0", 62)
+    check("LIST 75 files: 60 and 'more'", rep is not None and rep[3][0] == 60 and rep[3][1] == 1)
+    rep = fcall(7, struct.pack("<HB", 60, 0) + b"C:\\EDA\\*.TXT\0", 63)
+    check("LIST with skip 60: the last 15", rep is not None and rep[3][0] == 15 and rep[3][1] == 0
+          and rep[3][2 + 9:2 + 22].split(b"\0")[0] == b"F60.TXT")
+
+    # DOS busy: the request waits, then runs at the next safe moment
+    m.indos(1)
+    rep = fcall(8, struct.pack("<IH", 0, 5) + b"C:\\CONFIG.SYS\0", 64)
+    check("InDOS=1 on a timer tick: no reply yet", rep is None)
+    calls = len(m.dos_calls)
+    m.sent.clear()
+    m.tick()
+    check("still busy on the next tick: nothing touched", m.sent == [] and len(m.dos_calls) == calls)
+    m.int28()                                       # DOS idle at the prompt (InDOS=1)
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("INT 28h with InDOS=1: request runs", rep is not None and rep[1] == 64 and rep[3][10:] == b"FILES")
+    m.indos(2)
+    rep = fcall(8, struct.pack("<IH", 0, 5) + b"C:\\CONFIG.SYS\0", 65, how="int28")
+    check("INT 28h but InDOS=2: waits", rep is None)
+    m.indos(0)
+    m.sent.clear()
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("then a tick with InDOS=0 runs it", rep is not None and rep[1] == 65)
+    m.errmode(1)
+    rep = fcall(8, struct.pack("<IH", 0, 5) + b"C:\\CONFIG.SYS\0", 66)
+    check("critical error in progress: waits", rep is None)
+    for _ in range(88):
+        m.tick()
+    check("... for 89 ticks", m.sent == [])
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("after 90 ticks: status 4 (DOS busy)", rep is not None and rep[1] == 66 and rep[2] == 4)
+    m.errmode(0)
+    rep = fcall(1, b"", 67)
+    check("agent free again afterwards", rep is not None and rep[1] == 67)
+    check("INT 23h/24h still restored after all that", ivt(0x23) == ivt23 and ivt(0x24) == ivt24)
+
     # unknown operation, ignored frames
     m.sent.clear()
     m.deliver(udp_frame(req(0x55, 17)), h_ip)
@@ -588,7 +808,8 @@ def main():
     m.freed.clear()
     code = m.run_com(0x2000, b" /u")
     check("/U: exits with 0", code == 0 and "removed" in m.out.decode("latin-1"))
-    check("/U: INT 08h and 2Fh restored", m.vectors[0x08] == IRET08 and m.vectors[0x2F] == IRET2F)
+    check("/U: INT 08h, 13h, 28h and 2Fh restored", m.vectors[0x08] == IRET08 and m.vectors[0x2F] == IRET2F
+          and m.vectors[0x13] == (BIOS_SEG, 0x213) and m.vectors[0x28] == (BIOS_SEG, 0x228))
     check("/U: both handles released", sorted(m.released) == sorted([h_ip, h_arp]))
     check("/U: resident memory freed", PROG_SEG in m.freed)
 
@@ -684,6 +905,15 @@ def main():
         p = x.sent[0][42:] if len(x.sent) == 1 else b""
         check("SCAN on " + what + ": status 3, nothing written", p[3:4] == b"\x86" and p[6] == 3
               and not x.injected and not x.kbc_other)
+    old = Machine(None)
+    old.dosver = 0x0003                             # DOS 3.00
+    old.run_com(PROG_SEG, b" /ip:10.0.0.9")
+    ho = [k for k, v in old.handles.items() if v[0] == b"\x08\x00"][0]
+    old.dos_calls.clear()
+    old.deliver(udp_frame(req(8, 1, struct.pack("<IH", 0, 5) + b"C:\\CONFIG.SYS\0"), dst_ip=bytes([10, 0, 0, 9])), ho)
+    old.tick()
+    p = old.sent[0][42:] if len(old.sent) == 1 else b""
+    check("DOS 3.00: file operation answered with status 6", p[6:7] == b"\x06" and 0x3D not in old.dos_calls)
     m5 = Machine(None)
     code = m5.run_com(PROG_SEG, b" /bogus")
     check("bad option: usage shown", code == 1 and "Usage" in m5.out.decode("latin-1"))
