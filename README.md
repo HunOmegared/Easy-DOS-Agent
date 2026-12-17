@@ -26,7 +26,7 @@ driver, and the AI app you already use. No API key and no extra hardware.
 
    If you use mTCP (run `DHCP` first), `EDA` takes the IP address, the
    computer name and the packet driver interrupt from the mTCP configuration
-   file (`MTCP_CFG`). Otherwise give them:
+   file (`MTCPCFG`). Otherwise give them:
 
    ```
    EDA /IP:192.168.1.50 /NAME:RETRO486

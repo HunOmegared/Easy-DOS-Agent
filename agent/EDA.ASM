@@ -1003,27 +1003,20 @@ parse_ip:                                       ; SI -> 4 bytes at DI, CF=1 on e
 .bad:   stc
         ret
 
-; --- mTCP configuration file (MTCP_CFG): IPADDR, HOSTNAME, PACKETINT -------
+; --- mTCP configuration file (MTCPCFG): IPADDR, HOSTNAME, PACKETINT -------
 read_mtcp_cfg:
-        mov     es,[2Ch]
-        xor     di,di
-.var:   cmp     byte [es:di],0
-        je      .none
-        mov     si,k_env
+        mov     si,k_env                        ; MTCPCFG= (mTCP)
+        mov     cx,8
+        call    find_env
+        jnc     .found
+        mov     si,k_env2                       ; MTCP_CFG= (accepted too)
         mov     cx,9
-        push    di
-        repe    cmpsb                           ; DS:SI vs ES:DI
-        je      .found
-        pop     di
-.skip:  inc     di
-        cmp     byte [es:di-1],0
-        jne     .skip
-        jmp     short .var
-.none:  push    cs
+        call    find_env
+        jnc     .found
+        push    cs
         pop     es
         ret
-.found: add     sp,2
-        mov     si,di                           ; ES:SI = path
+.found: mov     si,di                           ; ES:SI = path
         mov     di,cfgpath
         mov     cx,79
 .cp:    mov     al,[es:si]
@@ -1096,6 +1089,30 @@ read_mtcp_cfg:
         jne     .eol
         jmp     short .line
 .r:     ret
+
+; find_env: DS:SI = "NAME=", CX = its length. CF=0 and ES:DI = value if found.
+find_env:
+        mov     es,[2Ch]
+        xor     di,di
+.var:   cmp     byte [es:di],0
+        je      .none
+        push    si
+        push    di
+        push    cx
+        repe    cmpsb
+        pop     cx
+        je      .hit
+        pop     di
+        pop     si
+.skip:  inc     di
+        cmp     byte [es:di-1],0
+        jne     .skip
+        jmp     short .var
+.hit:   add     sp,4                            ; DI now points after "NAME="
+        clc
+        ret
+.none:  stc
+        ret
 
 ; --- output -----------------------------------------------------------------
 print:  mov     ah,9
@@ -1231,7 +1248,8 @@ k_ip      db    'IP:',0
 k_name    db    'NAME:',0
 k_port    db    'PORT:',0
 k_int     db    'INT:',0
-k_env     db    'MTCP_CFG='
+k_env     db    'MTCPCFG='
+k_env2    db    'MTCP_CFG='
 k_ipaddr  db    'IPADDR',0
 k_hostname db   'HOSTNAME',0
 k_packetint db  'PACKETINT',0
@@ -1239,11 +1257,11 @@ k_packetint db  'PACKETINT',0
 msg_banner  db  'Easy DOS Agent 0.1  (C) 2026 Daniel Szentmiklosi, GPLv3',13,10,'$'
 msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/U]',13,10
             db  '  Without /IP the address, name and packet driver INT are read',13,10
-            db  '  from the mTCP configuration file (MTCP_CFG), e.g. after DHCP.',13,10
+            db  '  from the mTCP configuration file (MTCPCFG), e.g. after DHCP.',13,10
             db  '  /U removes the agent from memory.',13,10,'$'
 msg_already db  'The agent is already installed. Use EDA /U to remove it.',13,10,'$'
 msg_notinst db  'The agent is not installed.',13,10,'$'
-msg_noip    db  'No IP address. Give /IP:a.b.c.d or set MTCP_CFG (run DHCP first).',13,10,'$'
+msg_noip    db  'No IP address. Give /IP:a.b.c.d or set MTCPCFG (run DHCP first).',13,10,'$'
 msg_nodrv   db  'No packet driver found (INT 60h-80h). Load the card',27h,'s packet driver first.',13,10,'$'
 msg_notether db 'The packet driver is not an Ethernet driver.',13,10,'$'
 msg_access  db  'The packet driver refused the IP or ARP type (already in use?).',13,10,'$'

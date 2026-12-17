@@ -44,7 +44,7 @@ entered twice.
 ### Configuration
 
 Zero configuration on machines that already use mTCP: `EDA` reads `IPADDR`,
-`HOSTNAME` and `PACKETINT` from the file in `MTCP_CFG` (which mTCP's `DHCP`
+`HOSTNAME` and `PACKETINT` from the file in `MTCPCFG` (which mTCP's `DHCP`
 fills in). Otherwise `/IP:`, `/NAME:`, `/INT:` and `/PORT:` on the command line.
 The host finds agents by broadcast, so the user never types an address.
 

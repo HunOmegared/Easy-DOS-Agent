@@ -44,7 +44,7 @@ def lin(seg, off):
 
 
 class Machine:
-    def __init__(self, cfg_text=b"", cmdline=b""):
+    def __init__(self, cfg_text=b"", cmdline=b"", envvar=b"MTCPCFG"):
         self.mu = Uc(UC_ARCH_X86, UC_MODE_16)
         self.mu.mem_map(0, 0x110000)
         self.vectors = {}
@@ -86,7 +86,7 @@ class Machine:
         mu.mem_write(bda + 0x80, struct.pack("<HH", 0x1E, 0x3E))
         mu.mem_write(bda + 0x1A, struct.pack("<HH", 0x1E, 0x1E))
         # environment
-        mu.mem_write(lin(ENV_SEG, 0), b"PATH=C:\\DOS\x00MTCP_CFG=C:\\MTCP\\TCP.CFG\x00\x00")
+        mu.mem_write(lin(ENV_SEG, 0), b"PATH=C:\\DOS\x00MTCPX=1\x00" + envvar + b"=C:\\MTCP\\TCP.CFG\x00\x00")
         mu.hook_add(UC_HOOK_INTR, self.on_int)
         mu.hook_add(UC_HOOK_INSN, self.on_in, None, 1, 0, UC_X86_INS_IN)
         mu.hook_add(UC_HOOK_INSN, self.on_out, None, 1, 0, UC_X86_INS_OUT)
@@ -516,6 +516,9 @@ def main():
     code = m6.run_com(PROG_SEG, b"")
     check("long mTCP file (%d bytes): IPADDR at the end found" % len(long_cfg),
           code == 0 and "10.1.2.3 UDP" in m6.out.decode("latin-1"))
+    m7 = Machine(b"IPADDR 10.9.9.9\r\n", envvar=b"MTCP_CFG")
+    code = m7.run_com(PROG_SEG, b"")
+    check("MTCP_CFG spelling accepted too", code == 0 and "10.9.9.9 UDP" in m7.out.decode("latin-1"))
     m5 = Machine(None)
     code = m5.run_com(PROG_SEG, b" /bogus")
     check("bad option: usage shown", code == 1 and "Usage" in m5.out.decode("latin-1"))
