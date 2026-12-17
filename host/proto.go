@@ -137,6 +137,7 @@ type Agent struct {
 	flags    byte
 	flagsSet bool
 	name     string
+	lastMsg  byte // number of the last CHAT message seen
 }
 
 // Flags returns the HELLO flags (asked once).

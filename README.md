@@ -2,7 +2,7 @@
 
 Lets an **AI agent** (or you, or a script) use a real **MS-DOS PC** over the
 network: read its screen and type on its keyboard, while any text-mode program
-runs. A tiny TSR on the DOS side (`EDA.COM`, about 6.5 KB, runs on an 8088)
+runs. A tiny TSR on the DOS side (`EDA.COM`, about 8.5 KB, runs on an 8088)
 talks to the network card's packet driver directly; a small **host program** on
 a modern PC (`edahost`) offers the DOS machine to AI apps through **MCP**, and
 to people through the command line.
@@ -126,7 +126,14 @@ servers.
 
 Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_type`, `dos_peek`,
 `dos_list_dir`, `dos_read_file`, `dos_write_file`, `dos_delete_file`,
-`dos_make_dir`, `dos_copy_to_dos`, `dos_copy_from_dos`, `dos_reboot`.
+`dos_make_dir`, `dos_copy_to_dos`, `dos_copy_from_dos`, `dos_reboot`,
+`dos_wait_message`, `dos_reply`.
+
+### Chatting from the DOS machine
+
+Ask the AI on the PC to listen to the DOS machine (it calls `dos_wait_message`
+and answers with `dos_reply`), then run `CHAT` on the DOS machine and type.
+The AI can look at the machine and change it while you talk.
 
 To survive a restart (`dos_reboot`, or after changing `CONFIG.SYS`), load the
 packet driver, DHCP and `EDA` at the end of `AUTOEXEC.BAT`, e.g.:

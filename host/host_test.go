@@ -29,6 +29,9 @@ type fakeAgent struct {
 	files   map[string][]byte // nil = no file operations
 	dirs    map[string]bool
 	reboots int
+	msgID   byte
+	msg     string
+	answer  string
 }
 
 func newFakeAgent(t *testing.T) *fakeAgent {
@@ -115,6 +118,7 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 		if f.files != nil {
 			flags |= flagFiles
 		}
+		flags |= flagMailbox
 		d := []byte{1, 0, 1, 6, 22, flags, 0, 0, 0, 0, 0, 0}
 		return append(append(d, 4), "FAKE"...)
 	case opVideo:
@@ -146,6 +150,14 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 		}
 		f.scans = append(f.scans, a[1:1+take]...)
 		return []byte{byte(take), 127}
+	case opMsgGet:
+		if a[0] != f.msgID && f.msg != "" {
+			return append([]byte{f.msgID, byte(len(f.msg))}, f.msg...)
+		}
+		return []byte{f.msgID, 0}
+	case opMsgPut:
+		f.answer = string(a)
+		return nil
 	case opReboot:
 		if f.files == nil {
 			f.status = 6
@@ -709,5 +721,33 @@ func TestReboot(t *testing.T) {
 	out, err := findTool("dos_reboot").Run(s, map[string]any{"wait_s": 10.0})
 	if err != nil || f.reboots != 1 || !strings.Contains(out, "agent was back after 5 seconds") {
 		t.Fatalf("reboot: %q %v (%d)", out, err, f.reboots)
+	}
+}
+
+func TestChat(t *testing.T) {
+	f := newFakeAgent(t)
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	if out, _ := findTool("dos_wait_message").Run(s, map[string]any{"timeout_s": 1.0}); out != "No message yet." {
+		t.Fatalf("empty: %q", out)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		f.mu.Lock()
+		f.msgID, f.msg = 1, "Hello Claude"
+		f.mu.Unlock()
+	}()
+	out, err := findTool("dos_wait_message").Run(s, map[string]any{"timeout_s": 5.0})
+	if err != nil || !strings.HasSuffix(out, ": Hello Claude") {
+		t.Fatalf("message: %q %v", out, err)
+	}
+	if out, _ := findTool("dos_wait_message").Run(s, map[string]any{"timeout_s": 1.0}); out != "No message yet." {
+		t.Fatalf("same message twice: %q", out)
+	}
+	if _, err := findTool("dos_reply").Run(s, map[string]any{"text": "Szia! Előbb megnézem.\n╔═╗"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.answer != "Szia! El\x94bb megn\x82zem.\n\xC9\xCD\xBB" {
+		t.Fatalf("answer bytes: %q", f.answer)
 	}
 }

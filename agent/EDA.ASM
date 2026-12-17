@@ -109,6 +109,14 @@ rclient_h dw    0
 rx_handle dw    0               ; driver handle the frame in rxbuf came in on
 rmode     db    0               ; 0 none, 1 frame goes to rxbuf, 2 straight to a client
 reboot_due db   0               ; ticks until the restart asked for with REBOOT
+; mailbox between a DOS user (CHAT.COM, through INT 2Fh) and the AI (MSGGET/MSGPUT)
+INMAX     equ   200
+OUTMAX    equ   1000
+in_id     db    0               ; number of the newest message from the DOS user
+in_len    db    0
+in_text   times INMAX db 0
+out_len   dw    0               ; 0 = no reply waiting
+out_text  times OUTMAX db 0
 
 pkt_call:                       ; call the real driver; DS and ES are kept
         push    ds              ; (driver_info returns its name in DS:SI,
@@ -526,6 +534,10 @@ int13:
 int2f:
         cmp     ah,MUXID
         jne     .chain
+        cmp     al,1
+        je      .put
+        cmp     al,2
+        je      .get
         or      al,al
         jnz     .chain
         mov     al,0FFh
@@ -535,6 +547,48 @@ int2f:
         pop     es
         iret
 .chain: jmp     far [cs:old2f]
+.put:                                           ; DS:SI = message, CX = length
+        push    cx
+        push    si
+        push    di
+        push    es
+        cmp     cx,INMAX
+        jbe     .p1
+        mov     cx,INMAX
+.p1:    push    cs
+        pop     es
+        mov     di,in_text
+        mov     [cs:in_len],cl
+        cld
+        rep     movsb
+        mov     word [cs:out_len],0             ; an old reply is gone
+        inc     byte [cs:in_id]
+        pop     es
+        pop     di
+        pop     si
+        pop     cx
+        xor     al,al
+        iret
+.get:                                           ; ES:DI = buffer (OUTMAX bytes)
+        mov     cx,[cs:out_len]                 ; -> AL=1, CX = length if a reply came
+        jcxz    .none
+        push    si
+        push    ds
+        push    di
+        push    cs
+        pop     ds
+        mov     si,out_text
+        cld
+        rep     movsb
+        pop     di
+        pop     ds
+        pop     si
+        mov     cx,[cs:out_len]
+        mov     word [cs:out_len],0
+        mov     al,1
+        iret
+.none:  xor     al,al
+        iret
 
 ; ----------------------------------------------------------------------------
 ;  process: handle the frame in rxbuf (DS=ES=CS), then free the buffer
@@ -720,6 +774,10 @@ do_ip:
         je      op_keys
         cmp     al,6
         je      op_scan
+        cmp     al,13
+        je      op_msgget
+        cmp     al,14
+        je      op_msgput
         cmp     al,7
         jb      .unk
         cmp     al,12
@@ -753,9 +811,10 @@ hello_data:                                     ; writes the HELLO data at DI
         stosw
         mov     al,[has_files]                  ; flags: bit 0 = call-home mode,
         shl     al,1                            ;        bit 1 = SCAN available,
-        or      al,[has_kbc]                    ;        bit 2 = file operations
-        shl     al,1
+        or      al,[has_kbc]                    ;        bit 2 = file operations,
+        shl     al,1                            ;        bit 3 = mailbox (CHAT.COM)
         or      al,[host_mode]
+        or      al,8
         stosb
         mov     ax,[rxcount]
         stosw
@@ -1271,6 +1330,45 @@ f_pathcall:
         jmp     dos_error
 .ok:    ret
 .bad:   jmp     file_bad
+
+; MSGGET last_id(1) -> id(1) len(1) text: the newest message from the DOS user
+; if its number differs from last_id, else len 0 (asking again is harmless).
+op_msgget:
+        mov     al,[in_id]
+        stosb
+        cmp     word [req_len],6+1
+        jb      .none
+        cmp     al,[si]
+        je      .none
+        mov     cl,[in_len]
+        xor     ch,ch
+        mov     al,cl
+        stosb
+        mov     si,in_text
+        rep     movsb
+        jmp     reply
+.none:  xor     al,al
+        stosb
+        jmp     reply
+
+; MSGPUT text: the AI's answer, CHAT.COM shows it.
+op_msgput:
+        mov     cx,[req_len]
+        sub     cx,6
+        cmp     cx,OUTMAX
+        jbe     .ok
+        mov     cx,OUTMAX
+.ok:    push    di
+        mov     di,out_text
+        rep     movsb
+        pop     di
+        mov     ax,[req_len]
+        sub     ax,6
+        cmp     ax,OUTMAX
+        jbe     .set
+        mov     ax,OUTMAX
+.set:   mov     [out_len],ax
+        jmp     reply
 
 ; SCAN n, n bytes: scan codes (set 1, with E0 prefixes) to type through the
 ; keyboard controller, so that programs with their own INT 9 handler get them

@@ -145,6 +145,17 @@ FFFF:0000).
 LIST returns at most 60 entries; when `more` is 1 the host asks again with
 `skip` set to the number it already has.
 
+### 13 MSGGET, 14 MSGPUT (chat with the DOS user)
+
+`CHAT.COM` puts a line typed by the user into the agent's mailbox (INT 2Fh
+AX=E701h, DS:SI text, CX length) and polls for the answer (AX=E702h, ES:DI
+buffer of 1000 bytes; AL=1 and CX=length when one came).
+
+MSGGET: argument last id (1). Data: id of the newest message (1), length (1),
+text; the length is 0 when the id equals the one given, so asking again is
+harmless. MSGPUT: the answer text (at most 1000 bytes, code page 437, LF line
+ends).
+
 ## Planned
 
 `SCREEN` for graphics modes, `HOLD`, `POKE`, port access, a message channel

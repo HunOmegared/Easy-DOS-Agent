@@ -546,7 +546,7 @@ def main():
     out = m.out.decode("latin-1")
     print(out)
     check("install: stays resident (AH=31h)", m.resident is not None and code == 0)
-    check("install: resident size below 7 KB", m.resident is not None and m.resident * 16 < 7168)
+    check("install: resident size below 9 KB", m.resident is not None and m.resident * 16 < 9216)
     check("install: IP, port, name, INT from MTCP.CFG in the message",
           "192.168.1.50 UDP port 6510, name RETRO486, packet driver INT 60h" in out)
     check("install: INT 08h, 13h, 28h, 2Fh and the packet driver INT hooked",
@@ -936,6 +936,29 @@ def main():
     m.deliver(tf, h_ip)
     m.tick()
     check("sharing: after release no more frames to the program", m.client_got == [])
+
+    # ---- mailbox: CHAT.COM <-> AI -------------------------------------------
+    rep = fcall(13, b"\x00", 100)
+    check("MSGGET with nothing new: id 0, length 0", rep is not None and rep[3] == b"\x00\x00")
+    m.mu.mem_write(lin(0x6000, 0x4000), b"Hello Claude, set up my sound card")
+    seg, off = m.vectors[0x2F]
+    m.call_far(seg, off, {UC_X86_REG_AX: 0xE701, UC_X86_REG_DS: 0x6000, UC_X86_REG_SI: 0x4000,
+                          UC_X86_REG_CX: 34}, interrupt=True)
+    rep = fcall(13, b"\x00", 101)
+    check("CHAT puts a message (INT 2Fh AL=1), MSGGET returns it with id 1",
+          rep is not None and rep[3] == b"\x01\x22Hello Claude, set up my sound card")
+    rep = fcall(13, b"\x01", 102)
+    check("MSGGET with last id 1: nothing new (safe to repeat)", rep is not None and rep[3] == b"\x01\x00")
+    m.call_far(seg, off, {UC_X86_REG_AX: 0xE702, UC_X86_REG_ES: 0x6000, UC_X86_REG_DI: 0x5000}, interrupt=True)
+    check("INT 2Fh AL=2 before any answer: AL=0", m.r(UC_X86_REG_AX) & 0xFF == 0)
+    answer = b"Sure!\nFirst I look at CONFIG.SYS." * 20
+    rep = fcall(14, answer[:1000], 103)
+    check("MSGPUT: answer stored", rep is not None and rep[2] == 0)
+    m.call_far(seg, off, {UC_X86_REG_AX: 0xE702, UC_X86_REG_ES: 0x6000, UC_X86_REG_DI: 0x5000}, interrupt=True)
+    check("CHAT gets the answer (INT 2Fh AL=2): AL=1, CX=length, text",
+          m.r(UC_X86_REG_AX) & 0xFF == 1 and m.r(UC_X86_REG_CX) == len(answer) and m.mem(0x6000, 0x5000, len(answer)) == answer)
+    m.call_far(seg, off, {UC_X86_REG_AX: 0xE702, UC_X86_REG_ES: 0x6000, UC_X86_REG_DI: 0x5000}, interrupt=True)
+    check("... only once", m.r(UC_X86_REG_AX) & 0xFF == 0)
 
     # ---- REBOOT ----------------------------------------------------------------
     m.dos_calls.clear()

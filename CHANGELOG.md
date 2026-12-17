@@ -17,6 +17,8 @@
   safe to call (InDOS, critical error flag, INT 13h, INT 28h at the prompt);
   host tools and commands `ls`, `cat`, `get`, `put`, `rm`, `mkdir`, with a copy
   of every changed or deleted file saved on the PC and a read-back check.
+* Chat: `CHAT.COM` on the DOS machine, mailbox in the agent (INT 2Fh,
+  `MSGGET`/`MSGPUT`), host tools `dos_wait_message` and `dos_reply`.
 * `REBOOT` (`dos_reboot`, `edahost reboot`): flushes the disk buffers,
   restarts, and the host waits until the agent is back.
 * The host follows an agent that restarted behind NAT (new address, same name).
