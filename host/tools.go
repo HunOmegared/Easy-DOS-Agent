@@ -86,21 +86,22 @@ var tools = []Tool{
 		Name: "dos_type",
 		Description: "Types on the DOS machine's keyboard, as if a person typed. " + KeyHelp +
 			" Example: \"dir /w{ENTER}\". Commands take time to run: read the screen afterwards " +
-			"(wait_ms waits before returning).",
+			"(wait_ms waits before returning). On AT and newer machines the keys go through the " +
+			"keyboard controller, so menus and games with their own keyboard handler get them too.",
 		Params: []Param{agentParam,
 			{Name: "text", Type: "string", Description: "What to type, with {KEY} names for special keys.", Required: true},
-			{Name: "wait_ms", Type: "integer", Description: "Milliseconds to wait after typing (0-30000, default 500)."}},
+			{Name: "wait_ms", Type: "integer", Description: "Milliseconds to wait after typing (0-30000, default 500)."},
+			{Name: "method", Type: "string", Description: "auto (default): keyboard controller when the machine has one, " +
+				"else BIOS buffer; keyboard: always the controller; bios: always the BIOS keyboard buffer (faster, " +
+				"but programs with their own keyboard handler do not see it)."}},
 		Run: func(s *Selector, args map[string]any) (string, error) {
-			keys, err := ParseKeys(str(args, "text"))
-			if err != nil {
-				return "", err
+			text := str(args, "text")
+			method := strings.ToLower(str(args, "method"))
+			if method == "" {
+				method = "auto"
 			}
-			a, err := s.Get(str(args, "agent"))
-			if err != nil {
-				return "", err
-			}
-			if err := a.SendKeys(keys); err != nil {
-				return "", err
+			if method != "auto" && method != "keyboard" && method != "bios" {
+				return "", errors.New("method must be auto, keyboard or bios")
 			}
 			wait := 500
 			if v, ok := num(args, "wait_ms"); ok {
@@ -109,8 +110,39 @@ var tools = []Tool{
 			if wait < 0 || wait > 30000 {
 				return "", errors.New("wait_ms must be between 0 and 30000")
 			}
+			a, err := s.Get(str(args, "agent"))
+			if err != nil {
+				return "", err
+			}
+			if method == "auto" {
+				method = "bios"
+				if f, err := a.Flags(); err == nil && f&flagKBC != 0 {
+					method = "keyboard"
+				}
+			}
+			var done string
+			if method == "keyboard" {
+				codes, err := ParseScanCodes(text)
+				if err != nil {
+					return "", err
+				}
+				if err := a.SendScanCodes(codes); err != nil {
+					return "", err
+				}
+				a.WaitScanQueue(30 * time.Second)
+				done = fmt.Sprintf("Typed through the keyboard controller (%d scan codes).", len(codes))
+			} else {
+				keys, err := ParseKeys(text)
+				if err != nil {
+					return "", err
+				}
+				if err := a.SendKeys(keys); err != nil {
+					return "", err
+				}
+				done = fmt.Sprintf("Typed %d keys.", len(keys))
+			}
 			time.Sleep(time.Duration(wait) * time.Millisecond)
-			return fmt.Sprintf("Typed %d keys.", len(keys)), nil
+			return done, nil
 		},
 	},
 	{

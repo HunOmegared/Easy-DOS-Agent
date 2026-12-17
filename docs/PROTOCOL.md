@@ -27,7 +27,7 @@ All numbers inside the payload are **little endian** (as in DOS memory).
 | 2 | 1 | protocol version, 1 |
 | 3 | 1 | operation + 80h |
 | 4 | 2 | sequence number of the request |
-| 6 | 1 | status: 0 = OK, 1 = unknown operation, 2 = bad arguments |
+| 6 | 1 | status: 0 = OK, 1 = unknown operation, 2 = bad arguments, 3 = no keyboard controller |
 | 7 | n | data (empty when the status is not 0) |
 
 Frames that are not for the agent (other port, other address, IP fragments,
@@ -63,7 +63,7 @@ No arguments. Data:
 | 2 | 1 | agent minor version |
 | 3 | 1 | DOS major version |
 | 4 | 1 | DOS minor version |
-| 5 | 1 | flags: bit 0 = call-home mode |
+| 5 | 1 | flags: bit 0 = call-home mode, bit 1 = `SCAN` available (AT keyboard controller) |
 | 6 | 2 | frames received |
 | 8 | 2 | frames dropped (busy or too long) |
 | 10 | 2 | frames sent |
@@ -102,6 +102,19 @@ Data: number of keys stored (1). The agent puts the keys into the BIOS
 keyboard buffer (the AT buffer from 0040:0080/0082, or the classic
 0040:001E-003E on an XT). The buffer holds 15 keys, so the host sends the rest
 again when the program has read some.
+
+### 6 SCAN
+
+Arguments: count (1), then count scan codes (set 1, make and break codes,
+E0 prefixes for the grey keys; a count of 0 only asks for the free space).
+Data: number of codes queued (1), free space left in the queue (1).
+
+The agent keeps a queue of 127 codes and, on each timer tick, gives up to 24
+of them to the keyboard controller with command D2h ("write keyboard output
+buffer"), waiting each time until INT 9 has read the previous one. Each code
+raises IRQ 1 like a real key, so programs with their own keyboard handler
+(menus, games) see it too. Only on AT-class machines (BIOS model byte not
+FFh, FEh, FDh or FBh) and not with `/KBD:BIOS`; otherwise status 3.
 
 ## Planned
 

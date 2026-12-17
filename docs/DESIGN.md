@@ -74,8 +74,9 @@ releases the machine.
 1. **Base** (0.1, done): TSR install / remove, ARP, UDP, discovery, `HELLO`,
    host with command line and MCP.
 2. **Eyes and hands** (0.1, done): text screen (`VIDEO` + `PEEK`), keys
-   through the BIOS buffer. Next: keys through the 8042 keyboard controller
-   (command D2h) so programs with their own keyboard handler get them too.
+   through the BIOS buffer, and (AT and newer) through the 8042 keyboard
+   controller (command D2h), so menus and games with their own keyboard
+   handler get them too.
 3. **Files**: read, write, list through INT 28h / InDOS; backups of
    `CONFIG.SYS` and `AUTOEXEC.BAT`; `EDA /RESUME` after a restart.
 4. **More**: graphics screenshots (13h first, then CGA, EGA/VGA planar,

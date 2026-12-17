@@ -26,7 +26,9 @@ MAXPEEK   equ   1400            ; largest PEEK in one reply
 MAXKEYS   equ   32              ; largest KEYS request
 DEFPORT   equ   6510            ; UDP port
 STACKSZ   equ   384
-BEACON_TICKS equ 18             ; call-home beacon about once a second
+BEACON_TICKS equ 18
+SQSIZE    equ   128             ; scan code queue, power of two, < 256
+FEEDMAX   equ   24              ; scan codes fed per timer tick at most             ; call-home beacon about once a second
 
 start:  jmp     init
 
@@ -62,6 +64,11 @@ r_port    dw    0
 save_ss   dw    0
 save_sp   dw    0
 host_mode db    0               ; 1 = /HOST given: call home with beacons
+beacon_due db   0
+has_kbc   db    0               ; 1 = AT keyboard controller: SCAN can inject
+sq_head   db    0               ; scan code queue (ring of SQSIZE bytes)
+sq_tail   db    0
+sq        times SQSIZE db 0
 have_hmac db    0               ; host MAC known (from ARP)
 beacon_cnt db   1
 host_ip   times 4 db 0
@@ -122,6 +129,8 @@ receiver:
 int08:
         pushf
         call    far [cs:old08]
+        push    ax
+        xor     ah,ah                           ; AH = 1 if there is work
         cmp     byte [cs:rx_state],1
         jne     .nofill
         inc     byte [cs:rx_age]                ; driver never finished?
@@ -130,12 +139,22 @@ int08:
         mov     byte [cs:rx_state],0
 .nofill:
         cmp     byte [cs:rx_state],2
-        je      .full
+        jne     .beat
+        mov     ah,1
 .beat:  cmp     byte [cs:host_mode],0           ; time for a beacon?
-        je      .out
+        je      .keys
         dec     byte [cs:beacon_cnt]
-        jnz     .out
+        jnz     .keys
         mov     byte [cs:beacon_cnt],BEACON_TICKS
+        mov     byte [cs:beacon_due],1
+        mov     ah,1
+.keys:  mov     al,[cs:sq_head]                 ; scan codes waiting?
+        cmp     al,[cs:sq_tail]
+        je      .any
+        mov     ah,1
+.any:   or      ah,ah
+        pop     ax
+        jz      .out
 .full:
         cmp     byte [cs:busy],0
         jne     .out
@@ -205,8 +224,13 @@ int2f:
 ; ----------------------------------------------------------------------------
 work:
         cmp     byte [rx_state],2
-        je      process
-        jmp     beacon
+        jne     .b
+        call    process
+.b:     cmp     byte [beacon_due],0
+        je      .k
+        mov     byte [beacon_due],0
+        call    beacon
+.k:     jmp     feed_keys
 
 process:
         mov     ax,[rxbuf+12]
@@ -372,6 +396,8 @@ do_ip:
         je      op_peek
         cmp     al,4
         je      op_keys
+        cmp     al,6
+        je      op_scan
         mov     byte [txbuf+48],1               ; unknown operation
 reply:
         mov     cx,di
@@ -382,12 +408,12 @@ ip_ret: ret
 bad_args:
         mov     byte [txbuf+48],2
         mov     di,txbuf+49
-        jmp     short reply
+        jmp     reply
 
 ; HELLO: who are you
 op_hello:
         call    hello_data
-        jmp     short reply
+        jmp     reply
 
 hello_data:                                     ; writes the HELLO data at DI
         mov     al,PROTO
@@ -398,7 +424,9 @@ hello_data:                                     ; writes the HELLO data at DI
         stosb
         mov     ax,[dosver]
         stosw
-        mov     al,[host_mode]                  ; flags: bit 0 = call-home mode
+        mov     al,[has_kbc]                    ; flags: bit 0 = call-home mode,
+        shl     al,1                            ;        bit 1 = SCAN available
+        or      al,[host_mode]
         stosb
         mov     ax,[rxcount]
         stosw
@@ -442,7 +470,7 @@ op_video:
         mov     ax,[60h]                        ; cursor shape
         stosw
         pop     ds
-        jmp     short reply
+        jmp     reply
 
 ; PEEK seg off len: read memory below 1 MB
 op_peek:
@@ -527,6 +555,115 @@ op_keys:
         mov     al,dl
         stosb
         jmp     reply
+
+; SCAN n, n bytes: scan codes (set 1, with E0 prefixes) to type through the
+; keyboard controller, so that programs with their own INT 9 handler get them
+; too. They are queued here and fed on the following timer ticks.
+op_scan:
+        cmp     byte [has_kbc],0
+        jne     .ok
+        mov     byte [txbuf+48],3               ; status 3: no keyboard controller
+        jmp     reply
+.ok:    cmp     word [req_len],6+1
+        jb      .bad
+        mov     cl,[si]
+        xor     ch,ch
+        mov     ax,cx
+        add     ax,6+1
+        cmp     ax,[req_len]
+        ja      .bad
+        inc     si
+        xor     dx,dx                           ; bytes queued
+        mov     bl,[sq_tail]
+.q:     jcxz    .done
+        mov     al,bl
+        inc     al
+        and     al,SQSIZE-1
+        cmp     al,[sq_head]                    ; full?
+        je      .done
+        xor     bh,bh
+        mov     ah,[si]
+        mov     [bx+sq],ah
+        mov     bl,al
+        inc     si
+        inc     dx
+        dec     cx
+        jmp     short .q
+.done:  mov     [sq_tail],bl
+        mov     al,dl
+        stosb
+        mov     al,[sq_head]                    ; free space left
+        sub     al,bl
+        dec     al
+        and     al,SQSIZE-1
+        stosb
+        jmp     reply
+.bad:   jmp     bad_args
+
+; feed_keys: give queued scan codes to the keyboard controller (command D2h:
+; "write keyboard output buffer"). Each one raises IRQ 1 like a real key; the
+; next one waits until INT 9 has read it.
+feed_keys:
+        cmp     byte [has_kbc],0
+        je      .r
+        mov     cx,FEEDMAX
+.next:  mov     bl,[sq_head]
+        cmp     bl,[sq_tail]
+        je      .r
+        call    kbc_idle                        ; nothing in or out
+        jc      .r
+        cli
+        mov     al,0D2h
+        out     64h,al
+        call    kbc_inwait
+        xor     bh,bh
+        mov     al,[bx+sq]
+        out     60h,al
+        sti
+        inc     bl
+        and     bl,SQSIZE-1
+        mov     [sq_head],bl
+        call    kbc_outwait                     ; let INT 9 take it
+        jc      .r
+        loop    .next
+.r:     ret
+
+kbc_idle:                                       ; CF=1 if the controller stays busy
+        push    cx
+        mov     cx,4000
+.w:     in      al,64h
+        test    al,3                            ; output full or input full
+        jz      .ok
+        loop    .w
+        pop     cx
+        stc
+        ret
+.ok:    pop     cx
+        clc
+        ret
+
+kbc_inwait:                                     ; wait for the input buffer to empty
+        push    cx
+        mov     cx,4000
+.w:     in      al,64h
+        test    al,2
+        loopnz  .w
+        pop     cx
+        ret
+
+kbc_outwait:                                    ; wait until INT 9 has read port 60h
+        push    cx
+        mov     cx,8000
+.w:     in      al,64h
+        test    al,1
+        jz      .ok
+        loop    .w
+        pop     cx
+        stc
+        ret
+.ok:    pop     cx
+        clc
+        ret
 
 ; ----------------------------------------------------------------------------
 ;  beacon: call-home mode. Ask for the host's MAC with ARP until it is known,
@@ -755,6 +892,24 @@ init:
         int     21h
         mov     [dosver],ax
 
+        cmp     byte [kbd_bios],0               ; keyboard controller?
+        jne     .nokbc
+        push    es
+        mov     ax,0F000h
+        mov     es,ax
+        mov     al,[es:0FFFEh]                  ; BIOS model byte
+        pop     es
+        cmp     al,0FFh                         ; PC
+        je      .nokbc
+        cmp     al,0FEh                         ; XT
+        je      .nokbc
+        cmp     al,0FBh                         ; XT
+        je      .nokbc
+        cmp     al,0FDh                         ; PCjr
+        je      .nokbc
+        mov     byte [has_kbc],1
+.nokbc:
+
         mov     ax,01FFh                        ; driver_info
         xor     bx,bx
         call    pkt_call
@@ -949,6 +1104,9 @@ parse_cmdline:                                  ; CF=1 on a bad option
         mov     di,k_host
         call    match
         jnc     .host
+        mov     di,k_kbdbios
+        call    match
+        jnc     .kbdbios
         lodsb
         cmp     al,'U'
         je      .u
@@ -977,6 +1135,9 @@ parse_cmdline:                                  ; CF=1 on a bad option
         xchg    ah,al
         mov     [myport],ax
         mov     byte [port_set],1
+        jmp     .loop
+.kbdbios:
+        mov     byte [kbd_bios],1
         jmp     .loop
 .host:  mov     di,host_ip
         call    parse_ip
@@ -1407,6 +1568,8 @@ k_name    db    'NAME:',0
 k_port    db    'PORT:',0
 k_int     db    'INT:',0
 k_host    db    'HOST:',0
+k_kbdbios db    'KBD:BIOS',0
+kbd_bios  db    0
 k_env     db    'MTCPCFG='
 k_env2    db    'MTCP_CFG='
 k_ipaddr  db    'IPADDR',0
@@ -1414,11 +1577,12 @@ k_hostname db   'HOSTNAME',0
 k_packetint db  'PACKETINT',0
 
 msg_banner  db  'Easy DOS Agent 0.1  (C) 2026 Daniel Szentmiklosi, GPLv3',13,10,'$'
-msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/HOST:a.b.c.d] [/U]',13,10
+msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/HOST:a.b.c.d] [/KBD:BIOS] [/U]',13,10
             db  '  Without /IP the address, name and packet driver INT are read',13,10
             db  '  from the mTCP configuration file (MTCPCFG), e.g. after DHCP.',13,10
             db  '  /HOST:a.b.c.d calls home to that PC (behind NAT). With 86Box SLiRP (10.0.2.x)',13,10
             db  '  this is automatic: the PC is 10.0.2.2.',13,10
+            db  '  /KBD:BIOS types only through the BIOS buffer (no keyboard controller).',13,10
             db  '  /U removes the agent from memory.',13,10,'$'
 msg_already db  'The agent is already installed. Use EDA /U to remove it.',13,10,'$'
 msg_notinst db  'The agent is not installed.',13,10,'$'

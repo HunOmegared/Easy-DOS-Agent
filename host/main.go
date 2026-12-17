@@ -26,7 +26,8 @@ Commands:
   list                     find the DOS machines on the network
   info                     agent and DOS version
   screen                   print the text screen
-  type "text{ENTER}"       type on the DOS keyboard
+  type "text{ENTER}"       type on the DOS keyboard (keyboard controller if there is one)
+  typebios "text"          type through the BIOS keyboard buffer only
   peek SEG:OFF [length]    hex dump of DOS memory
   mcp                      run as an MCP server on stdin/stdout (for AI agents)
 
@@ -75,7 +76,7 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		name = "dos_info"
 	case "screen":
 		name = "dos_screen"
-	case "type":
+	case "type", "typebios", "typekbd":
 		if len(args) < 2 {
 			fmt.Fprintln(stderr, `usage: edahost type "text{ENTER}"`)
 			return 2
@@ -83,6 +84,7 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		name = "dos_type"
 		toolArgs["text"] = strings.Join(args[1:], " ")
 		toolArgs["wait_ms"] = 0
+		toolArgs["method"] = map[string]string{"type": "auto", "typebios": "bios", "typekbd": "keyboard"}[args[0]]
 	case "peek":
 		if len(args) < 2 {
 			fmt.Fprintln(stderr, "usage: edahost peek SEG:OFF [length]")

@@ -32,8 +32,39 @@ def put_text(m, row, col, s):
         m.mu.mem_write(T.lin(0xB800, (row * 80 + col + i) * 2), bytes([ch, 7]))
 
 
+ROWS = [(0x02, "1234567890-=", "!@#$%^&*()_+"), (0x10, "qwertyuiop[]", "QWERTYUIOP{}"),
+        (0x1E, "asdfghjkl;'`", 'ASDFGHJKL:"~'), (0x2B, "\\zxcvbnm,./", "|ZXCVBNM<>?")]
+SCAN2ASCII = {0x39: (32, 32), 0x1C: (13, 13)}
+for first, lo, hi in ROWS:
+    for i, (a, b) in enumerate(zip(lo, hi)):
+        SCAN2ASCII[first + i] = (ord(a), ord(b))
+kbd = {"shift": False, "e0": False}
+
+
+def int9(m):
+    """Like the BIOS INT 9 handler: scan codes from the 8042 into the BIOS buffer."""
+    for code in m.injected:
+        if code == 0xE0:
+            kbd["e0"] = True
+            continue
+        e0, kbd["e0"] = kbd["e0"], False
+        if code in (0x2A, 0x36):
+            kbd["shift"] = True
+        elif code in (0xAA, 0xB6):
+            kbd["shift"] = False
+        elif code < 0x80 and not e0 and code in SCAN2ASCII:
+            ascii_ = SCAN2ASCII[code][1 if kbd["shift"] else 0]
+            head, tail = struct.unpack("<HH", m.mem(0x40, 0x1A, 4))
+            nxt = tail + 2 if tail + 2 < 0x3E else 0x1E
+            if nxt != head:
+                m.mu.mem_write(T.lin(0x40, tail), struct.pack("<H", code << 8 | ascii_))
+                m.mu.mem_write(T.lin(0x40, 0x1C), struct.pack("<H", nxt))
+    m.injected.clear()
+
+
 def fake_dos(m):
     """Read keys from the BIOS buffer and echo them like a DOS prompt."""
+    int9(m)
     head, tail = struct.unpack("<HH", m.mem(0x40, 0x1A, 4))
     col, row = m.mem(0x40, 0x50, 2)
     while head != tail:

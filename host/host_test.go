@@ -21,6 +21,8 @@ type fakeAgent struct {
 	dropOdd bool // drop every other request (packet loss)
 	n       int
 	status  byte // status of the reply being built (serve goroutine only)
+	kbc     bool // pretend to have a keyboard controller (SCAN)
+	scans   []byte
 }
 
 func newFakeAgent(t *testing.T) *fakeAgent {
@@ -98,7 +100,11 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 	defer f.mu.Unlock()
 	switch op {
 	case opHello:
-		d := []byte{1, 0, 1, 6, 22, 0, 0, 0, 0, 0, 0, 0}
+		var flags byte
+		if f.kbc {
+			flags = flagKBC
+		}
+		d := []byte{1, 0, 1, 6, 22, flags, 0, 0, 0, 0, 0, 0}
 		return append(append(d, 4), "FAKE"...)
 	case opVideo:
 		m := f.mem[0x400:]
@@ -117,6 +123,18 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 		}
 		lin := int(seg)<<4 + int(off)
 		return append(append([]byte{}, a[:6]...), f.mem[lin:lin+n]...)
+	case opScan:
+		if !f.kbc {
+			f.status = 3
+			return nil
+		}
+		n := int(a[0])
+		take := n
+		if take > 50 { // small queue, so the host has to send the rest again
+			take = 50
+		}
+		f.scans = append(f.scans, a[1:1+take]...)
+		return []byte{byte(take), 127}
 	case opKeys:
 		cnt := int(a[0])
 		stored := 0
@@ -374,5 +392,59 @@ func TestCallHome(t *testing.T) {
 	defer s2.Close()
 	if _, err := s2.Get(""); err == nil || !strings.Contains(err.Error(), "used by another edahost") {
 		t.Fatalf("second host: %v", err)
+	}
+}
+
+func TestScanCodes(t *testing.T) {
+	c, err := ParseScanCodes("aA{UP}{ALT+F}{CTRL+C}{ENTER}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{
+		0x1E, 0x9E, // a
+		0x2A, 0x1E, 0x9E, 0xAA, // A with shift
+		0xE0, 0x48, 0xE0, 0xC8, // grey Up
+		0x38, 0x21, 0xA1, 0xB8, // Alt+F
+		0x1D, 0x2E, 0xAE, 0x9D, // Ctrl+C
+		0x1C, 0x9C, // Enter
+	}
+	if !bytes.Equal(c, want) {
+		t.Fatalf("got % X\nwant % X", c, want)
+	}
+	if _, err := ParseScanCodes("{F13}"); err == nil {
+		t.Fatal("{F13} should fail")
+	}
+}
+
+func TestTypeMethodAuto(t *testing.T) {
+	f := newFakeAgent(t)
+	f.kbc = true
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	text := "echo this is a long line typed through the keyboard controller{ENTER}"
+	out, err := findTool("dos_type").Run(s, map[string]any{"text": text, "wait_ms": 0.0})
+	if err != nil || !strings.Contains(out, "keyboard controller") {
+		t.Fatalf("auto with controller: %q %v", out, err)
+	}
+	want, _ := ParseScanCodes(text)
+	f.mu.Lock()
+	got := append([]byte{}, f.scans...)
+	f.mu.Unlock()
+	if !bytes.Equal(got, want) {
+		t.Fatalf("scan codes differ: %d vs %d bytes", len(got), len(want))
+	}
+	out, err = findTool("dos_type").Run(s, map[string]any{"text": "x", "wait_ms": 0.0, "method": "bios"})
+	if err != nil || out != "Typed 1 keys." {
+		t.Fatalf("bios: %q %v", out, err)
+	}
+	f2 := newFakeAgent(t) // no controller: auto falls back, keyboard says why
+	s2 := &Selector{Port: f2.addr().Port, ListenPort: -1, Fixed: f2.addr().String(), Wait: 300 * time.Millisecond}
+	defer s2.Close()
+	if out, err := findTool("dos_type").Run(s2, map[string]any{"text": "x", "wait_ms": 0.0}); err != nil || out != "Typed 1 keys." {
+		t.Fatalf("auto without controller: %q %v", out, err)
+	}
+	if _, err := findTool("dos_type").Run(s2, map[string]any{"text": "x", "wait_ms": 0.0, "method": "keyboard"}); err == nil ||
+		!strings.Contains(err.Error(), "keyboard controller") {
+		t.Fatalf("keyboard without controller: %v", err)
 	}
 }

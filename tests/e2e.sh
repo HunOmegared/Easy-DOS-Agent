@@ -11,11 +11,13 @@ BR=$!
 sleep 2
 E="/tmp/edahost-e2e -port 6612 -agent 127.0.0.1:6611"
 $E info | grep -q "BRIDGE: Easy DOS Agent 0.1, DOS 6.22" || { echo "lan info FAIL"; fail=1; }
-$E type "ver{ENTER}echo this line is longer than the fifteen key buffer{ENTER}" >/dev/null
+$E type "ver{ENTER}echo this line is longer than the fifteen key buffer{ENTER}" | grep -q "keyboard controller" || { echo "lan type method FAIL"; fail=1; }
 $E screen > /tmp/eda-screen.txt
 grep -q "^C:\\\\>echo this line is longer than the fifteen key buffer$" /tmp/eda-screen.txt || { echo "lan screen FAIL"; cat /tmp/eda-screen.txt; fail=1; }
 grep -q "cursor at row 3 column 5" /tmp/eda-screen.txt || { echo "lan cursor FAIL"; fail=1; }
 $E peek 0040:0049 2 | grep -q "03 50" || { echo "lan peek FAIL"; fail=1; }
+$E typebios "echo through the BIOS buffer{ENTER}" | grep -q "Typed 29 keys" || { echo "lan typebios FAIL"; fail=1; }
+$E screen | grep -q "^C:\\\\>echo through the BIOS buffer$" || { echo "lan typebios screen FAIL"; fail=1; }
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"dos_info","arguments":{}}}' \
   | $E mcp 2>/dev/null | grep -q '"id":2,"result":{"content":\[{"text":"BRIDGE' || { echo "lan mcp FAIL"; fail=1; }

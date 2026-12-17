@@ -11,6 +11,9 @@
   10.0.2.x address (SLiRP, host 10.0.2.2); the own address is refused.
 * The mTCP file is found through `MTCPCFG` (and `MTCP_CFG`), read up to 32000 bytes.
 * Packet driver calls keep DS and ES (`driver_info` returns DS:SI).
+* `SCAN`: keys through the 8042 keyboard controller (D2h), so menus and games
+  with their own INT 9 handler get them; `edahost type` uses it when the
+  machine has a controller, `typebios` and `/KBD:BIOS` keep the BIOS buffer.
 * `edahost`: command line (`list`, `info`, `screen`, `type`, `peek`) and MCP
   server over stdio (`dos_list_agents`, `dos_info`, `dos_screen`, `dos_type`,
   `dos_peek`). Finds agents by broadcast.

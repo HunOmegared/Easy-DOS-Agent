@@ -2,7 +2,7 @@
 
 Lets an **AI agent** (or you, or a script) use a real **MS-DOS PC** over the
 network: read its screen and type on its keyboard, while any text-mode program
-runs. A tiny TSR on the DOS side (`EDA.COM`, about 4.5 KB, runs on an 8088)
+runs. A tiny TSR on the DOS side (`EDA.COM`, about 5 KB, runs on an 8088)
 talks to the network card's packet driver directly; a small **host program** on
 a modern PC (`edahost`) offers the DOS machine to AI apps through **MCP**, and
 to people through the command line.
@@ -36,7 +36,8 @@ driver, and the AI app you already use. No API key and no extra hardware.
    Options: `/IP:a.b.c.d`, `/NAME:name` (up to 15 characters), `/PORT:n`
    (UDP, default 6510), `/INT:60` (packet driver interrupt, found
    automatically between 60h and 80h), `/HOST:a.b.c.d` (call-home mode, see
-   below), `/U` to remove the agent from memory.
+   below), `/KBD:BIOS` (never use the keyboard controller), `/U` to remove
+   the agent from memory.
 
 ### Behind NAT (86Box SLiRP): call-home mode
 
@@ -63,9 +64,14 @@ edahost list                         find the DOS machines on the network
 edahost info                         agent and DOS version
 edahost screen                       print the text screen
 edahost type "dir /w{ENTER}"         type on the DOS keyboard
+edahost typebios "dir{ENTER}"        type through the BIOS buffer only
 edahost peek 0040:0000 64            hex dump of DOS memory
 edahost -agent RETRO486 screen       pick a machine by name (or IP address)
 ```
+
+On AT and newer machines `type` goes through the keyboard controller, so
+menus and games with their own keyboard handler see the keys too;
+`typebios` uses the BIOS keyboard buffer only (also the only way on an XT).
 
 Special keys: `{ENTER} {ESC} {TAB} {BS} {UP} {DOWN} {LEFT} {RIGHT} {HOME}
 {END} {PGUP} {PGDN} {INS} {DEL} {F1}..{F12} {CTRL+C} {ALT+F} {SHIFT+TAB}`,

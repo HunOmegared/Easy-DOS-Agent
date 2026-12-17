@@ -24,6 +24,10 @@ const (
 	opKeys  = 4
 
 	opBeacon = 5 // sent by the agent in call-home mode (as 85h), never asked for
+	opScan   = 6
+
+	flagCallHome = 1
+	flagKBC      = 2 // keyboard controller: SCAN works
 )
 
 // Every request: 'E' 'D' version op seq(le16) args...
@@ -128,6 +132,21 @@ type Agent struct {
 	Timeout time.Duration
 	Retries int
 	tr      *Transport
+
+	flags    byte
+	flagsSet bool
+}
+
+// Flags returns the HELLO flags (asked once).
+func (a *Agent) Flags() (byte, error) {
+	if !a.flagsSet {
+		h, err := a.Hello()
+		if err != nil {
+			return 0, err
+		}
+		a.flags, a.flagsSet = h.Flags, true
+	}
+	return a.flags, nil
 }
 
 func (a *Agent) Close() {}
@@ -156,6 +175,8 @@ func (a *Agent) call(op byte, args []byte) (reply, error) {
 					return in.r, nil
 				case 1:
 					return in.r, fmt.Errorf("the agent does not know operation %d (older EDA.COM?)", op)
+				case 3:
+					return in.r, errNoKBC
 				default:
 					return in.r, fmt.Errorf("the agent refused the arguments (status %d)", in.r.status)
 				}
@@ -243,4 +264,53 @@ func (a *Agent) SendKeys(keys []uint16) error {
 		}
 	}
 	return nil
+}
+
+var errNoKBC = errors.New("this machine has no AT keyboard controller (or EDA runs with /KBD:BIOS)")
+
+// SendScanCodes types through the keyboard controller. The agent queues up to
+// 127 bytes and feeds them on its timer ticks; the rest is sent again when
+// there is room.
+func (a *Agent) SendScanCodes(codes []byte) error {
+	stalls := 0
+	for len(codes) > 0 {
+		n := len(codes)
+		if n > 200 {
+			n = 200
+		}
+		r, err := a.call(opScan, append([]byte{byte(n)}, codes[:n]...))
+		if err != nil {
+			return err
+		}
+		if len(r.data) < 2 {
+			return errors.New("short SCAN reply")
+		}
+		done := int(r.data[0])
+		codes = codes[done:]
+		if done == 0 {
+			stalls++
+			if stalls > 60 {
+				return fmt.Errorf("the keyboard queue stays full: is the machine hanging? (%d codes not sent)", len(codes))
+			}
+		} else {
+			stalls = 0
+		}
+		if len(codes) > 0 {
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+	return nil
+}
+
+// WaitScanQueue waits until the agent has fed its whole queue (an empty SCAN
+// request answers with the free space).
+func (a *Agent) WaitScanQueue(max time.Duration) {
+	end := time.Now().Add(max)
+	for time.Now().Before(end) {
+		r, err := a.call(opScan, []byte{0})
+		if err != nil || len(r.data) < 2 || r.data[1] >= 127 {
+			return
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
 }

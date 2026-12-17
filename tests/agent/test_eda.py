@@ -44,7 +44,7 @@ def lin(seg, off):
 
 
 class Machine:
-    def __init__(self, cfg_text=b"", cmdline=b"", envvar=b"MTCPCFG"):
+    def __init__(self, cfg_text=b"", cmdline=b"", envvar=b"MTCPCFG", model=0xFC):
         self.mu = Uc(UC_ARCH_X86, UC_MODE_16)
         self.mu.mem_map(0, 0x110000)
         self.vectors = {}
@@ -59,7 +59,13 @@ class Machine:
         self.cfg = cfg_text
         self.exit_code = None
         self.next_handle = 0x10
+        self.kbc_cmd = None          # fake 8042: last command written to port 64h
+        self.kbc_obf = 0             # output buffer full
+        self.kbc_stuck = False       # nobody reads port 60h (INT 9 never runs)
+        self.injected = []           # bytes written with D2h
+        self.kbc_other = []          # anything else written to 60h/64h
         mu = self.mu
+        mu.mem_write(lin(0xF000, 0xFFFE), bytes([model]))
         # BIOS stubs
         mu.mem_write(lin(*IRET08), b"\xCF")
         mu.mem_write(lin(*IRET2F), b"\xCF")
@@ -120,10 +126,26 @@ class Machine:
     def on_in(self, uc, port, size, user):
         if port == 0x20:
             return self.pic_isr
+        if port == 0x64:
+            st = self.kbc_obf
+            if self.kbc_obf and not self.kbc_stuck:
+                self.kbc_obf = 0     # INT 9 runs and reads port 60h
+            return st
         return 0
 
     def on_out(self, uc, port, size, value, user):
-        pass
+        if port == 0x64:
+            if value == 0xD2:
+                self.kbc_cmd = 0xD2
+            elif value not in (0x0B, 0x0A):
+                self.kbc_other.append((port, value))
+        elif port == 0x60:
+            if self.kbc_cmd == 0xD2:
+                self.injected.append(value)
+                self.kbc_obf = 1
+                self.kbc_cmd = None
+            else:
+                self.kbc_other.append((port, value))
 
     # --- interrupts -------------------------------------------------------------
     def on_int(self, uc, intno, user):
@@ -343,7 +365,7 @@ def main():
     out = m.out.decode("latin-1")
     print(out)
     check("install: stays resident (AH=31h)", m.resident is not None and code == 0)
-    check("install: resident size below 5 KB", m.resident is not None and m.resident * 16 < 5 * 1024)
+    check("install: resident size below 5.5 KB", m.resident is not None and m.resident * 16 < 5632)
     check("install: IP, port, name, INT from MTCP.CFG in the message",
           "192.168.1.50 UDP port 6510, name RETRO486, packet driver INT 60h" in out)
     check("install: INT 08h and 2Fh hooked", m.vectors[0x08][0] == PROG_SEG and m.vectors[0x2F][0] == PROG_SEG)
@@ -452,6 +474,47 @@ def main():
     check("KEYS: XT BIOS without buffer pointers uses 1Eh-3Eh",
           struct.unpack("<HH", m.mem(0x40, 0x1A, 4)) == (0x1E, 0x20) and m.mem(0x40, 0x1E, 2) == b"\x0d\x1c")
 
+    # SCAN through the keyboard controller (AT: model byte FCh)
+    rep = None
+    m.sent.clear()
+    m.deliver(udp_frame(req(1, 30)), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("HELLO: flag bit 1 = keyboard controller present", rep is not None and rep[3][5] & 2 == 2)
+    codes = bytes([0x2A, 0x23, 0xA3, 0xAA, 0x17, 0x97, 0xE0, 0x48, 0xE0, 0xC8, 0x1C, 0x9C])  # H i Up Enter
+    m.sent.clear()
+    m.injected.clear()
+    m.deliver(udp_frame(req(6, 31, bytes([len(codes)]) + codes)), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("SCAN: 12 codes queued, 115 free after", rep is not None and rep[2] == 0 and rep[3] == bytes([12, 115]))
+    check("SCAN: fed to the 8042 with D2h in the same tick", bytes(m.injected) == codes and not m.kbc_other)
+    m.injected.clear()
+    m.tick()
+    check("SCAN: nothing more on the next tick", m.injected == [])
+    # a long burst: more than one tick's worth, and more than the queue holds
+    burst = bytes([0x1E, 0x9E]) * 80
+    m.sent.clear()
+    m.deliver(udp_frame(req(6, 32, bytes([160]) + burst)), h_ip)
+    m.kbc_stuck = True                 # INT 9 does not run yet: nothing may be lost
+    m.kbc_obf = 1
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("SCAN: queue takes 127 of 160 (host sends the rest later)", rep is not None and rep[3] == bytes([127, 0]))
+    check("SCAN: busy controller: nothing written", m.injected == [])
+    m.kbc_stuck = False
+    m.kbc_obf = 0
+    m.tick()
+    check("SCAN: then 24 codes per tick", len(m.injected) == 24)
+    for _ in range(6):
+        m.tick()
+    check("SCAN: all 127 delivered in order", bytes(m.injected) == burst[:127] and not m.kbc_other)
+    m.sent.clear()
+    m.deliver(udp_frame(req(6, 33, b"\x05\x1e")), h_ip)
+    m.tick()
+    rep = parse_reply(m.sent[0]) if len(m.sent) == 1 else None
+    check("SCAN: count larger than the data refused", rep is not None and rep[2] == 2)
+
     # unknown operation, ignored frames
     m.sent.clear()
     m.deliver(udp_frame(req(0x55, 17)), h_ip)
@@ -557,7 +620,7 @@ def main():
         p = b[42:42 + ulen - 8]
         ok = (b[0:6] == GWMAC and csum(ip) == 0 and ip[12:16] == bytes([10, 0, 2, 15]) and ip[16:20] == GW
               and sport == 6510 and dport == 6510 and p[:7] == b"ED\x01\x85\x00\x00\x00"
-              and p[7 + 5] == 1 and p[7 + 13:7 + 17] == b"R486")
+              and p[7 + 5] & 1 == 1 and p[7 + 13:7 + 17] == b"R486")
     check("call-home: BEACON with HELLO data to 10.0.2.2:6510 via the gateway MAC", ok)
     # the host answers through NAT: request comes from the gateway, reply goes back there
     h.sent.clear()
@@ -581,6 +644,15 @@ def main():
     a = Machine(None)
     code = a.run_com(PROG_SEG, b" /ip:192.168.1.50")
     check("LAN address: no call-home unless asked", code == 0 and "Calling home" not in a.out.decode("latin-1"))
+    for what, model, opt in (("XT (model FEh)", 0xFE, b""), ("/KBD:BIOS", 0xFC, b" /kbd:bios")):
+        x = Machine(None, model=model)
+        x.run_com(PROG_SEG, b" /ip:10.0.0.9" + opt)
+        hx = [k for k, v in x.handles.items() if v[0] == b"\x08\x00"][0]
+        x.deliver(udp_frame(req(6, 1, b"\x02\x1e\x9e"), dst_ip=bytes([10, 0, 0, 9])), hx)
+        x.tick()
+        p = x.sent[0][42:] if len(x.sent) == 1 else b""
+        check("SCAN on " + what + ": status 3, nothing written", p[3:4] == b"\x86" and p[6] == 3
+              and not x.injected and not x.kbc_other)
     m5 = Machine(None)
     code = m5.run_com(PROG_SEG, b" /bogus")
     check("bad option: usage shown", code == 1 and "Usage" in m5.out.decode("latin-1"))
