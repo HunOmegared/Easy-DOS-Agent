@@ -15,7 +15,8 @@ driver, and the AI app you already use. No API key and no extra hardware.
 > 86Box 6.0 (486, MS-DOS 6.22, NE2000, SLiRP networking with call-home mode)
 > with the command line and with Claude Desktop over MCP (screen reading,
 > typing through the keyboard controller including the menus of MS-DOS EDIT,
-> files, and Easy Commander and mTCP PING running next to the agent),
+> files, restart with automatic reconnect, and Easy Commander and mTCP PING
+> running next to the agent),
 > and on an emulated 8086 with automated tests. **Not yet tested on real
 > hardware.**
 
