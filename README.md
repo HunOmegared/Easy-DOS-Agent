@@ -13,8 +13,10 @@ driver, and the AI app you already use. No API key and no extra hardware.
 > Status: **0.1, early**. Screen reading and typing work; file transfer and
 > graphics screens are planned (see [docs/DESIGN.md](docs/DESIGN.md)). Tested in
 > 86Box 6.0 (486, MS-DOS 6.22, NE2000, SLiRP networking with call-home mode)
-> with the command line and with Claude Desktop over MCP, and on an emulated
-> 8086 with automated tests. **Not yet tested on real hardware.**
+> with the command line and with Claude Desktop over MCP (screen reading, and
+> typing through the keyboard controller, including the menus of MS-DOS EDIT),
+> and on an emulated 8086 with automated tests. **Not yet tested on real
+> hardware.**
 
 ## DOS side
 
