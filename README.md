@@ -40,11 +40,13 @@ driver, and the AI app you already use. No API key and no extra hardware.
 ### Behind NAT (86Box SLiRP): call-home mode
 
 With SLiRP networking the DOS machine sits behind a virtual router (it gets an
-address like 10.0.2.15), so the PC cannot reach it. Tell the agent to call
-home instead; in SLiRP the PC is always 10.0.2.2:
+address like 10.0.2.15), so the PC cannot reach it. The agent then calls
+home instead. With a 10.0.2.x address it does this by itself (in SLiRP the
+PC is always 10.0.2.2), so a plain `EDA` is enough. Behind another NAT give
+the PC's address:
 
 ```
-EDA /HOST:10.0.2.2
+EDA /HOST:192.168.0.10
 ```
 
 The agent then sends a short beacon to the host about once a second, and the

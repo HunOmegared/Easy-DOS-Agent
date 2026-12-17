@@ -570,6 +570,17 @@ def main():
     check("call-home: request from the host answered through the gateway",
           len(r) == 1 and r[0][0:6] == GWMAC and r[0][30:34] == GW and r[0][45] == 0x82
           and struct.unpack("<H", r[0][46:48])[0] == 77)
+    a = Machine(b"IPADDR 10.0.2.15\r\nHOSTNAME CRUSHINATOR\r\n")
+    code = a.run_com(PROG_SEG, b"")
+    check("SLiRP address 10.0.2.x: calls home to 10.0.2.2 by itself",
+          code == 0 and "Calling home to 10.0.2.2" in a.out.decode("latin-1"))
+    a = Machine(None)
+    code = a.run_com(PROG_SEG, b" /ip:10.0.2.15 /host:10.0.2.15")
+    check("/HOST: with the own address refused", code == 1 and "own address" in a.out.decode("latin-1")
+          and a.resident is None and not a.handles)
+    a = Machine(None)
+    code = a.run_com(PROG_SEG, b" /ip:192.168.1.50")
+    check("LAN address: no call-home unless asked", code == 0 and "Calling home" not in a.out.decode("latin-1"))
     m5 = Machine(None)
     code = m5.run_com(PROG_SEG, b" /bogus")
     check("bad option: usage shown", code == 1 and "Usage" in m5.out.decode("latin-1"))

@@ -726,6 +726,26 @@ init:
         mov     dx,msg_noip
         jmp     fail
 .haveip:
+        cmp     byte [host_mode],0
+        jne     .chkhost
+        cmp     word [myip],000Ah               ; 10.0.2.x = 86Box SLiRP:
+        jne     .hostok                         ; the PC is 10.0.2.2
+        cmp     byte [myip+2],2
+        jne     .hostok
+        mov     word [host_ip],000Ah
+        mov     word [host_ip+2],0202h
+        mov     byte [host_mode],1
+        jmp     short .hostok
+.chkhost:
+        mov     ax,[host_ip]                    ; /HOST: must not be our own address
+        cmp     ax,[myip]
+        jne     .hostok
+        mov     ax,[host_ip+2]
+        cmp     ax,[myip+2]
+        jne     .hostok
+        mov     dx,msg_hostself
+        jmp     fail
+.hostok:
         call    find_pktdrv
         jnc     .havedrv
         mov     dx,msg_nodrv
@@ -1397,7 +1417,8 @@ msg_banner  db  'Easy DOS Agent 0.1  (C) 2026 Daniel Szentmiklosi, GPLv3',13,10,
 msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/HOST:a.b.c.d] [/U]',13,10
             db  '  Without /IP the address, name and packet driver INT are read',13,10
             db  '  from the mTCP configuration file (MTCPCFG), e.g. after DHCP.',13,10
-            db  '  /HOST:a.b.c.d calls home to that PC (behind NAT, e.g. 86Box SLiRP: 10.0.2.2).',13,10
+            db  '  /HOST:a.b.c.d calls home to that PC (behind NAT). With 86Box SLiRP (10.0.2.x)',13,10
+            db  '  this is automatic: the PC is 10.0.2.2.',13,10
             db  '  /U removes the agent from memory.',13,10,'$'
 msg_already db  'The agent is already installed. Use EDA /U to remove it.',13,10,'$'
 msg_notinst db  'The agent is not installed.',13,10,'$'
@@ -1413,6 +1434,8 @@ msg_name    db  ', name $'
 msg_drv     db  ', packet driver INT $'
 msg_drv2    db  'h',13,10,'$'
 msg_host    db  'Calling home to $'
+msg_hostself db 'The /HOST: address is this machine',27h,'s own address. Give the PC',27h,'s address',13,10
+            db  '(with 86Box SLiRP it is 10.0.2.2, and EDA uses it without /HOST:).',13,10,'$'
 msg_crlf    db  13,10,'$'
 
 cfgpath   times 80 db 0

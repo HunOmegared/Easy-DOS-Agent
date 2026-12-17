@@ -7,7 +7,8 @@
   (`IPADDR`, `HOSTNAME`, `PACKETINT`) or from the command line; `/U` removes it.
   Operations: `HELLO`, `VIDEO`, `PEEK`, `KEYS`.
 * Call-home mode (`EDA /HOST:a.b.c.d`) for agents behind NAT, e.g. 86Box
-  SLiRP (`/HOST:10.0.2.2`): ARP for the host, then a beacon once a second.
+  SLiRP: ARP for the host, then a beacon once a second. Automatic with a
+  10.0.2.x address (SLiRP, host 10.0.2.2); the own address is refused.
 * The mTCP file is found through `MTCPCFG` (and `MTCP_CFG`), read up to 32000 bytes.
 * Packet driver calls keep DS and ES (`driver_info` returns DS:SI).
 * `edahost`: command line (`list`, `info`, `screen`, `type`, `peek`) and MCP
