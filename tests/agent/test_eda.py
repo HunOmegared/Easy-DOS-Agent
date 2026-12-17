@@ -65,6 +65,8 @@ class Machine:
         mu.mem_write(lin(*IRET2F), b"\xCF")
         mu.mem_write(lin(*STOP), b"\xF4")
         mu.mem_write(lin(*PKTDRV), b"\xEB\x0A\x00PKT DRVR\x00\xCF")
+        mu.mem_write(lin(PKTDRV[0], PKTDRV[1] + 0x20), b"NE2000\x00")
+        self.pkt_before = bytes(mu.mem_read(lin(PKTDRV[0], 0), 0x1000))
         for v in range(256):
             self.set_vec(v, (BIOS_SEG, 0x0200 + v))
         self.set_vec(0x08, IRET08)
@@ -193,9 +195,12 @@ class Machine:
 
     def pkt(self, ah, al):
         if ah == 0x01:
+            # like a real driver: DS:SI = driver name (this changes DS!)
             self.w(UC_X86_REG_BX, 11)
             self.w(UC_X86_REG_CX, 0x0100)      # class 1, number 0
             self.w(UC_X86_REG_DX, 1)
+            self.w(UC_X86_REG_DS, PKTDRV[0])
+            self.w(UC_X86_REG_SI, PKTDRV[1] + 0x20)
             self.set_cf(False)
         elif ah == 0x02:
             ds, si, cx = self.r(UC_X86_REG_DS), self.r(UC_X86_REG_SI), self.r(UC_X86_REG_CX)
@@ -211,6 +216,7 @@ class Machine:
         elif ah == 0x04:
             ds, si, cx = self.r(UC_X86_REG_DS), self.r(UC_X86_REG_SI), self.r(UC_X86_REG_CX)
             self.sent.append(self.mem(ds, si, cx))
+            self.w(UC_X86_REG_ES, 0x7777)          # careless driver
             self.set_cf(False)
         elif ah == 0x06:
             self.mu.mem_write(lin(self.r(UC_X86_REG_ES), self.r(UC_X86_REG_DI)), MYMAC)
@@ -344,6 +350,8 @@ def main():
     types = sorted(v[0] for v in m.handles.values())
     check("install: IP and ARP types registered", types == [b"\x08\x00", b"\x08\x06"])
     check("install: environment freed", ENV_SEG in m.freed)
+    check("install: packet driver memory untouched",
+          bytes(m.mu.mem_read(lin(PKTDRV[0], 0), 0x1000)) == m.pkt_before)
     h_ip = [h for h, v in m.handles.items() if v[0] == b"\x08\x00"][0]
     h_arp = [h for h, v in m.handles.items() if v[0] == b"\x08\x06"][0]
 

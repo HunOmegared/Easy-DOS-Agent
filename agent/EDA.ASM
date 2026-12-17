@@ -64,10 +64,14 @@ save_sp   dw    0
 ; ----------------------------------------------------------------------------
 ;  Packet driver call. The INT number is patched at install time.
 ; ----------------------------------------------------------------------------
-pkt_call:
+pkt_call:                       ; DS and ES are kept: driver_info returns
+        push    ds              ; its name in DS:SI, and some drivers are
+        push    es              ; careless with ES
           db    0CDh
 pktvec    db    60h
-          ret
+        pop     es
+        pop     ds
+        ret
 
 ; ----------------------------------------------------------------------------
 ;  Receiver upcall (far call from the packet driver, at interrupt time).
