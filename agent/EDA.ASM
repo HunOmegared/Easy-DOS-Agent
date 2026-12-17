@@ -33,7 +33,8 @@ HOLDMAX   equ   90              ; ticks a file request may wait for DOS (5 s)
 MAXLIST   equ   60              ; directory entries per reply
 MAXPATH   equ   128
 VH_IP     equ   0ED01h          ; virtual handles given to other programs
-VH_ARP    equ   0ED02h             ; call-home beacon about once a second
+VH_ARP    equ   0ED02h
+VH_ALL    equ   0ED03h          ; a program that takes all types (mTCP)             ; call-home beacon about once a second
 
 start:  jmp     init
 
@@ -102,6 +103,7 @@ pktvec    db    60h             ; the packet driver's INT number
 pkt_real  dd    0               ; the real packet driver (before our hook)
 cl_ip     dd    0               ; receivers of other programs (0 = none)
 cl_arp    dd    0
+cl_all    dd    0               ; typelen 0: all types (this is how mTCP registers)
 rclient   dd    0               ; receiver for the frame being delivered
 rclient_h dw    0
 rx_handle dw    0               ; driver handle the frame in rxbuf came in on
@@ -134,14 +136,17 @@ pktint:
         cmp     ah,5                            ; terminate a virtual handle
         je      .release
 .map:   cmp     bx,VH_IP                        ; virtual -> real handle
+        je      .mip
+        cmp     bx,VH_ALL
         jne     .m2
-        mov     bx,[cs:h_ip]
+.mip:   mov     bx,[cs:h_ip]
         jmp     short .chain
 .m2:    cmp     bx,VH_ARP
         jne     .chain
         mov     bx,[cs:h_arp]
 .chain: jmp     far [cs:pkt_real]
 .access:
+        jcxz    .aall
         cmp     cx,2
         jne     .chain
         cmp     word [si],0008h                 ; IP
@@ -153,6 +158,12 @@ pktint:
         mov     [cs:cl_arp],di
         mov     [cs:cl_arp+2],es
         mov     ax,VH_ARP
+        jmp     short .ok
+.aall:  cmp     word [cs:cl_all+2],0
+        jne     .inuse
+        mov     [cs:cl_all],di
+        mov     [cs:cl_all+2],es
+        mov     ax,VH_ALL
         jmp     short .ok
 .aip:   cmp     word [cs:cl_ip+2],0
         jne     .inuse
@@ -166,8 +177,12 @@ pktint:
         mov     word [cs:cl_ip+2],0
         jmp     short .ok
 .r2:    cmp     bx,VH_ARP
-        jne     .map
+        jne     .r3
         mov     word [cs:cl_arp+2],0
+        jmp     short .ok
+.r3:    cmp     bx,VH_ALL
+        jne     .map
+        mov     word [cs:cl_all+2],0
 .ok:    push    bp
         mov     bp,sp
         and     word [bp+6],0FFFEh              ; CF=0 in the caller's flags
@@ -185,21 +200,33 @@ pktint:
 client_of:
         cmp     bx,[cs:h_ip]
         jne     .a
+        cmp     word [cs:cl_ip+2],0
+        je      .all
         mov     ax,[cs:cl_ip]
         mov     [cs:rclient],ax
         mov     ax,[cs:cl_ip+2]
         mov     [cs:rclient+2],ax
         mov     word [cs:rclient_h],VH_IP
-        jmp     short .chk
+        clc
+        ret
 .a:     cmp     bx,[cs:h_arp]
         jne     .none
+        cmp     word [cs:cl_arp+2],0
+        je      .all
         mov     ax,[cs:cl_arp]
         mov     [cs:rclient],ax
         mov     ax,[cs:cl_arp+2]
         mov     [cs:rclient+2],ax
         mov     word [cs:rclient_h],VH_ARP
-.chk:   cmp     word [cs:rclient+2],0
+        clc
+        ret
+.all:   cmp     word [cs:cl_all+2],0            ; a program for all types?
         je      .none
+        mov     ax,[cs:cl_all]
+        mov     [cs:rclient],ax
+        mov     ax,[cs:cl_all+2]
+        mov     [cs:rclient+2],ax
+        mov     word [cs:rclient_h],VH_ALL
         clc
         ret
 .none:  stc
@@ -1701,6 +1728,8 @@ uninstall:                                      ; ES = resident segment
         cmp     word [es:cl_ip+2],0             ; a network program still
         jne     .busy                           ; uses the shared driver
         cmp     word [es:cl_arp+2],0
+        jne     .busy
+        cmp     word [es:cl_all+2],0
         jne     .busy
         mov     byte [es:ready],0
         mov     ax,[es:pkt_real]

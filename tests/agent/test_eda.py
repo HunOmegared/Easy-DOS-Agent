@@ -877,6 +877,47 @@ def main():
     rep = fcall(1, b"", 82)
     check("sharing: agent still answers", rep is not None and rep[1] == 82)
 
+    # mTCP registers ONE handle for all types (typelen 0, DS:SI = 0)
+    for h in (0xED01, 0xED02):
+        m.pktcall({UC_X86_REG_AX: 0x0300, UC_X86_REG_BX: h})
+    ax, cf, _ = m.pktcall({UC_X86_REG_AX: 0x0201, UC_X86_REG_BX: 0xFFFF, UC_X86_REG_CX: 0,
+                           UC_X86_REG_DS: 0, UC_X86_REG_SI: 0,
+                           UC_X86_REG_ES: CLIENT[0], UC_X86_REG_DI: CLIENT[1]})
+    check("sharing like mTCP: one handle for all types", cf == 0 and ax == 0xED03)
+    ax, cf, dh = m.pktcall({UC_X86_REG_AX: 0x0201, UC_X86_REG_BX: 0xFFFF, UC_X86_REG_CX: 0,
+                            UC_X86_REG_DS: 0, UC_X86_REG_SI: 0,
+                            UC_X86_REG_ES: CLIENT[0], UC_X86_REG_DI: CLIENT[1]})
+    check("sharing like mTCP: a second all-types program: TYPE_INUSE", cf == 1 and dh == 10)
+    m.client_got.clear()
+    m.sent.clear()
+    m.deliver(tf, h_ip)
+    m.deliver(arp_request(AGIP), h_arp)
+    m.tick()
+    check("sharing like mTCP: TCP and ARP reach it (handle ED03h), agent answers ARP",
+          [g[0] for g in m.client_got] == [0xED03, 0xED03] and m.client_got[0][2] == tf
+          and len(m.sent) == 1 and m.sent[0][12:14] == b"\x08\x06")
+    m.client_got.clear()
+    m.deliver(udp_frame(req(1, 83)), h_ip)
+    m.tick()
+    check("sharing like mTCP: the agent's UDP stays with the agent", m.client_got == [])
+    m.mu.mem_write(lin(0x6000, 0x3000), b"\0" * 6)
+    ax, cf, _ = m.pktcall({UC_X86_REG_AX: 0x0600, UC_X86_REG_BX: 0xED03, UC_X86_REG_CX: 6,
+                           UC_X86_REG_ES: 0x6000, UC_X86_REG_DI: 0x3000})
+    check("sharing like mTCP: get_address on ED03h", cf == 0 and m.mem(0x6000, 0x3000, 6) == MYMAC)
+    m.installed_seg = PROG_SEG
+    code = m.run_com(0x2000, b" /u")
+    check("/U refused while the mTCP program is registered", code == 1 and "still uses" in m.out.decode("latin-1"))
+    m.installed_seg = None
+    ax, cf, _ = m.pktcall({UC_X86_REG_AX: 0x0300, UC_X86_REG_BX: 0xED03})
+    check("sharing like mTCP: release", cf == 0)
+    m.client_got.clear()
+    m.deliver(tf, h_ip)
+    m.tick()
+    check("sharing like mTCP: nothing after release", m.client_got == [])
+    for h, typ in ((0xED01, 0x2000), (0xED02, 0x2002)):
+        m.pktcall({UC_X86_REG_AX: 0x0201, UC_X86_REG_BX: 0xFFFF, UC_X86_REG_CX: 2,
+                   UC_X86_REG_DS: 0x6000, UC_X86_REG_SI: typ, UC_X86_REG_ES: CLIENT[0], UC_X86_REG_DI: CLIENT[1]})
+
     # removal is refused while the program is registered
     m.installed_seg = PROG_SEG
     code = m.run_com(0x2000, b" /u")
