@@ -93,7 +93,7 @@ var fileTools = []Tool{
 			if uint32(len(data)) < size {
 				cut = fmt.Sprintf(" (first %d bytes shown)", len(data))
 			}
-			if text, ok := fromDOSText(data); ok {
+			if text, ok := fromDOSText(data, a.CP()); ok {
 				return fmt.Sprintf("%s, %d bytes%s:\n%s", p, size, cut, text), nil
 			}
 			if len(data) > 1024 {
@@ -105,7 +105,7 @@ var fileTools = []Tool{
 	{
 		Name: "dos_write_file",
 		Description: "Writes a text file on the DOS machine (creates it or replaces it). The text is converted to " +
-			"code page 437 with CR LF line ends. If the file exists, a copy is saved on the PC first and the result " +
+			"the DOS machine's code page (e.g. 437 or 852) with CR LF line ends. If the file exists, a copy is saved on the PC first and the result " +
 			"is read back to check it. Ask the user before changing CONFIG.SYS, AUTOEXEC.BAT or other system files.",
 		Params: []Param{agentParam, pathParam,
 			{Name: "content", Type: "string", Description: "The whole new content of the file.", Required: true}},
@@ -117,7 +117,11 @@ var fileTools = []Tool{
 			if strings.ContainsAny(p, "*?") {
 				return "", errors.New("wildcards are not allowed here")
 			}
-			data, err := toDOSText(str(args, "content"))
+			a, err := fileAgent(s, args)
+			if err != nil {
+				return "", err
+			}
+			data, err := toDOSText(str(args, "content"), a.CP())
 			if err != nil {
 				return "", err
 			}

@@ -63,12 +63,19 @@ No arguments. Data:
 | 2 | 1 | agent minor version |
 | 3 | 1 | DOS major version |
 | 4 | 1 | DOS minor version |
-| 5 | 1 | flags: bit 0 = call-home mode, bit 1 = `SCAN` available (AT keyboard controller), bit 2 = file operations (DOS 3.10+) |
+| 5 | 1 | flags: bit 0 = call-home mode, bit 1 = `SCAN` available (AT keyboard controller), bit 2 = file operations (DOS 3.10+), bit 3 = mailbox (`MSGGET`/`MSGPUT`), bit 4 = a keyboard driver (KEYB) was loaded when the agent started |
 | 6 | 2 | frames received |
 | 8 | 2 | frames dropped (busy or too long) |
 | 10 | 2 | frames sent |
 | 12 | 1 | name length (0-15) |
 | 13 | n | name (from `/NAME:` or `HOSTNAME` in the mTCP configuration) |
+| 13+n | 2 | active code page when the agent started (INT 21h AX=6601h; 0 = unknown). Older agents end before this field. |
+
+The host converts screen text, chat answers and text files with this code
+page (437, 850 and 852 are known; others are treated as 437). With KEYB
+loaded, scan codes would be translated with the local layout, so the host
+types text through the BIOS buffer and only special keys (`{F10}`, `{UP}`,
+`{ALT+F}`, ...) as scan codes.
 
 ### 2 VIDEO
 

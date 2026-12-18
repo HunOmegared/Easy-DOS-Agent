@@ -79,7 +79,8 @@ indos_ptr dd    0               ; InDOS flag (ErrorMode is the byte before it)
 in13      db    0               ; inside INT 13h (BIOS disk)
 in28      db    0               ; working from INT 28h (DOS idle at the prompt)
 keep_rx   db    0               ; 1 = request waits for DOS, keep the frame
-hold_ticks db   0
+hold_ticks db   0               ; 1 = a file request is waiting
+hold_start dw   0               ; BIOS tick when it started waiting
 has_files db    0               ; DOS 3.10 or newer: file operations allowed
 req_ptr   dw    0               ; start of the request payload
 fl_skip   dw    0
@@ -117,6 +118,24 @@ in_len    db    0
 in_text   times INMAX db 0
 out_len   dw    0               ; 0 = no reply waiting
 out_text  times OUTMAX db 0
+codepage  dw    0               ; active code page at install (INT 21h/6601h)
+keyb      db    0               ; 1 = a keyboard driver (KEYB) is loaded
+; overlay chat (both Shift keys)
+OVW       equ   72              ; text width inside the window
+ov_latch  db    0               ; both Shifts are down (wait for release)
+ov_req    db    0               ; open the window on the next safe tick
+ov_open   db    0
+ov_wait   db    0               ; waiting for the answer
+ov_seg    dw    0
+ov_off    dw    0
+ov_len    db    0               ; input line
+ov_input  times OVW db 0
+ov_lastl  db    0               ; last message sent, shown as "You: ..."
+ov_last   times OVW db 0
+ov_ansl   dw    0               ; answer being shown (in out_text)
+ov_row    db    0               ; drawing position
+ov_col    db    0
+scrsave   times 2000 dw 0       ; the 80x25 text screen under the window
 
 pkt_call:                       ; call the real driver; DS and ES are kept
         push    ds              ; (driver_info returns its name in DS:SI,
@@ -437,9 +456,31 @@ int08:
         mov     ah,1
 .keys:  mov     al,[cs:sq_head]                 ; scan codes waiting?
         cmp     al,[cs:sq_tail]
-        je      .any
+        je      .hot
         mov     ah,1
-.any:   or      ah,ah
+.hot:   cmp     byte [cs:ov_open],0             ; both Shift keys: chat window
+        jne     .any
+        push    ds
+        push    bx
+        mov     bx,40h
+        mov     ds,bx
+        mov     bl,[17h]
+        and     bl,3
+        cmp     bl,3
+        pop     bx
+        pop     ds
+        jne     .rel
+        cmp     byte [cs:ov_latch],0
+        jne     .any
+        mov     byte [cs:ov_latch],1
+        mov     byte [cs:ov_req],1
+        mov     ah,1
+        jmp     short .any
+.rel:   mov     byte [cs:ov_latch],0
+.any:   cmp     byte [cs:ov_req],0              ; window still to open
+        je      .any2
+        mov     ah,1
+.any2:  or      ah,ah
         pop     ax
         jz      .out
 .full:
@@ -504,8 +545,11 @@ run_work:
 int28:
         pushf
         call    far [cs:old28]
+        cmp     byte [cs:ov_req],0
+        jne     .go
         cmp     byte [cs:rx_state],2
         jne     .out
+.go:
         cmp     byte [cs:busy],0
         jne     .out
         mov     byte [cs:busy],1
@@ -601,7 +645,385 @@ work:
         je      .k
         mov     byte [beacon_due],0
         call    beacon
-.k:     jmp     feed_keys
+.k:     cmp     byte [ov_req],0
+        je      .f
+        cmp     byte [in28],0                   ; from INT 28h (DOS idle): fine
+        jne     .open
+        les     bx,[indos_ptr]                  ; from the timer only when DOS is
+        mov     al,[es:bx]                      ; not busy, so that file requests
+        push    cs                              ; can run while the window is open
+        pop     es
+        or      al,al
+        jnz     .f
+.open:  mov     byte [ov_req],0
+        call    overlay
+.f:     jmp     feed_keys
+
+; ----------------------------------------------------------------------------
+;  Overlay chat: a window over the text screen, opened with both Shift keys.
+;  Runs from the timer on the agent's stack with interrupts on; the program
+;  underneath waits, the network is still served. Keys are taken straight
+;  from the BIOS buffer (already translated by KEYB), no BIOS video calls.
+; ----------------------------------------------------------------------------
+overlay:
+        push    ds
+        mov     ax,40h
+        mov     ds,ax
+        mov     al,[49h]                        ; video mode
+        mov     bx,[4Ah]                        ; columns
+        mov     cl,[84h]                        ; rows-1
+        mov     dx,[4Eh]                        ; page offset
+        pop     ds
+        cmp     bx,80
+        jne     .no
+        cmp     cl,24
+        je      .rows
+        or      cl,cl
+        jnz     .no
+.rows:  mov     si,0B000h
+        cmp     al,7
+        je      .seg
+        mov     si,0B800h
+        cmp     al,2
+        je      .seg
+        cmp     al,3
+        je      .seg
+.no:    ret
+.seg:   mov     [ov_seg],si
+        mov     [ov_off],dx
+        mov     byte [ov_open],1
+        push    ds                              ; save the screen
+        mov     ds,si
+        mov     si,dx
+        mov     di,scrsave
+        mov     cx,2000
+        cld
+        rep     movsw
+        pop     ds
+        mov     byte [ov_len],0
+        cmp     word [out_len],0                ; an answer came while closed
+        je      .draw
+        call    ov_take
+.draw:  call    ov_frame
+        call    ov_body
+        call    ov_inline
+.loop:  cmp     byte [rx_state],2               ; keep serving the network
+        jne     .b
+        call    process
+.b:     cmp     byte [beacon_due],0
+        je      .k
+        mov     byte [beacon_due],0
+        call    beacon
+.k:     call    feed_keys
+        cmp     word [out_len],0                ; the answer is here
+        je      .key
+        call    ov_take
+        call    ov_body
+.key:   call    ov_getkey
+        jz      .loop
+        cmp     al,27
+        je      .close
+        cmp     al,13
+        je      .enter
+        cmp     al,8
+        je      .bs
+        cmp     al,32
+        jb      .loop
+        cmp     byte [ov_len],OVW-4
+        jae     .loop
+        mov     bl,[ov_len]
+        xor     bh,bh
+        mov     [bx+ov_input],al
+        inc     byte [ov_len]
+        call    ov_inline
+        jmp     short .loop
+.bs:    cmp     byte [ov_len],0
+        je      .loop
+        dec     byte [ov_len]
+        call    ov_inline
+        jmp     short .loop
+.enter: mov     cl,[ov_len]
+        xor     ch,ch
+        jcxz    .loop
+        mov     si,ov_input                     ; into the mailbox
+        mov     di,in_text
+        mov     [in_len],cl
+        push    cx
+        rep     movsb
+        pop     cx
+        mov     si,ov_input                     ; and "You: ..."
+        mov     di,ov_last
+        mov     [ov_lastl],cl
+        rep     movsb
+        mov     word [out_len],0
+        mov     word [ov_ansl],0
+        inc     byte [in_id]
+        mov     byte [ov_wait],1
+        mov     byte [ov_len],0
+        call    ov_body
+        call    ov_inline
+        jmp     .loop
+.close: push    es                              ; put the screen back
+        mov     es,[ov_seg]
+        mov     di,[ov_off]
+        mov     si,scrsave
+        mov     cx,2000
+        cld
+        rep     movsw
+        pop     es
+        mov     byte [ov_open],0
+        ret
+
+; ov_take: show the answer that came (out_text), mark it read
+ov_take:
+        mov     ax,[out_len]
+        mov     [ov_ansl],ax
+        mov     word [out_len],0
+        mov     byte [ov_wait],0
+        ret
+
+; ov_getkey: ZF=1 if no key, else AX = key from the BIOS buffer
+ov_getkey:
+        push    ds
+        push    bx
+        push    si
+        mov     ax,40h
+        mov     ds,ax
+        mov     bx,[80h]                        ; buffer start/end (AT), or 1Eh/3Eh
+        mov     si,[82h]
+        cmp     bx,1Eh
+        jb      .xt
+        cmp     si,bx
+        ja      .go
+.xt:    mov     bx,1Eh
+        mov     si,3Eh
+.go:    cli
+        mov     ax,[1Ah]                        ; head
+        cmp     ax,[1Ch]
+        je      .none
+        push    di
+        mov     di,ax
+        mov     ax,[di]
+        add     di,2
+        cmp     di,si
+        jb      .nw
+        mov     di,bx
+.nw:    mov     [1Ah],di
+        pop     di
+        sti
+        or      sp,sp                           ; ZF=0: a key
+        jmp     short .r
+.none:  sti
+        xor     ax,ax                           ; ZF=1
+.r:     pop     si
+        pop     bx
+        pop     ds
+        ret
+
+; drawing: rows 2..22, columns 2..77, white on blue
+OVATTR  equ     1Fh
+OVTOP   equ     2
+OVBOT   equ     22
+OVLEFT  equ     2
+OVRIGHT equ     77
+
+ov_at:                                          ; DH=row DL=col -> ES:DI
+        mov     es,[ov_seg]
+        mov     al,dh
+        mov     ah,80
+        mul     ah
+        xor     dh,dh
+        add     ax,dx
+        shl     ax,1
+        add     ax,[ov_off]
+        mov     di,ax
+        ret
+
+ov_line:                                        ; DH=row: left char AL, fill BL, right BH
+        push    ax
+        mov     dl,OVLEFT
+        call    ov_at
+        pop     ax
+        mov     ah,OVATTR
+        stosw
+        mov     al,bl
+        mov     cx,OVRIGHT-OVLEFT-1
+        rep     stosw
+        mov     al,bh
+        stosw
+        push    cs
+        pop     es
+        ret
+
+ov_str:                                         ; DH=row DL=col, SI=0-terminated text
+        call    ov_at
+        mov     ah,OVATTR
+.c:     lodsb
+        or      al,al
+        jz      .e
+        stosw
+        jmp     short .c
+.e:     push    cs
+        pop     es
+        ret
+
+ov_frame:
+        mov     dh,OVTOP
+        mov     al,0C9h
+        mov     bl,0CDh
+        mov     bh,0BBh
+        call    ov_line
+        mov     dh,OVTOP+1
+.mid:   cmp     dh,OVBOT-2
+        je      .sep
+        push    dx
+        mov     al,0BAh
+        mov     bl,' '
+        mov     bh,0BAh
+        call    ov_line
+        pop     dx
+        inc     dh
+        jmp     short .mid
+.sep:   mov     al,0CCh
+        mov     bl,0CDh
+        mov     bh,0B9h
+        call    ov_line
+        mov     dh,OVBOT-1
+        mov     al,0BAh
+        mov     bl,' '
+        mov     bh,0BAh
+        call    ov_line
+        mov     dh,OVBOT
+        mov     al,0C8h
+        mov     bl,0CDh
+        mov     bh,0BCh
+        call    ov_line
+        mov     dh,OVTOP
+        mov     dl,OVLEFT+2
+        mov     si,ov_t_title
+        call    ov_str
+        mov     dh,OVBOT
+        mov     dl,OVLEFT+2
+        mov     si,ov_t_keys
+        call    ov_str
+        ret
+
+; ov_body: clear the text area, then "You: ..." and the answer (wrapped)
+ov_body:
+        mov     dh,OVTOP+1
+.clr:   cmp     dh,OVBOT-2
+        je      .txt
+        push    dx
+        mov     al,0BAh
+        mov     bl,' '
+        mov     bh,0BAh
+        call    ov_line
+        pop     dx
+        inc     dh
+        jmp     short .clr
+.txt:   mov     byte [ov_row],OVTOP+1
+        mov     byte [ov_col],0
+        cmp     byte [ov_lastl],0
+        jne     .you
+        mov     si,ov_t_hint
+        call    ov_puts
+        ret
+.you:   mov     si,ov_t_you
+        call    ov_puts
+        mov     si,ov_last
+        mov     cl,[ov_lastl]
+        xor     ch,ch
+        call    ov_putn
+        call    ov_nl
+        call    ov_nl
+        cmp     byte [ov_wait],0
+        je      .ans
+        mov     si,ov_t_wait
+        call    ov_puts
+        ret
+.ans:   mov     si,out_text
+        mov     cx,[ov_ansl]
+        call    ov_putn
+        ret
+
+ov_puts:                                        ; SI = 0-terminated, wrapped
+.c:     lodsb
+        or      al,al
+        jz      .e
+        call    ov_putc
+        jmp     short .c
+.e:     ret
+
+ov_putn:                                        ; SI, CX characters, wrapped
+        jcxz    .e
+.c:     lodsb
+        push    cx
+        call    ov_putc
+        pop     cx
+        loop    .c
+.e:     ret
+
+ov_nl:  mov     byte [ov_col],0
+        inc     byte [ov_row]
+        ret
+
+ov_putc:                                        ; AL: one character (LF = new line)
+        cmp     al,13
+        je      .e
+        cmp     al,10
+        je      ov_nl
+        cmp     byte [ov_row],OVBOT-2           ; the area is full
+        jae     .e
+        push    ax
+        mov     dh,[ov_row]
+        mov     dl,[ov_col]
+        add     dl,OVLEFT+2
+        call    ov_at
+        pop     ax
+        mov     ah,OVATTR
+        stosw
+        push    cs
+        pop     es
+        inc     byte [ov_col]
+        cmp     byte [ov_col],OVW
+        jb      .e
+        call    ov_nl
+.e:     ret
+
+ov_inline:                                      ; the input line with a cursor block
+        mov     dh,OVBOT-1
+        mov     al,0BAh
+        mov     bl,' '
+        mov     bh,0BAh
+        call    ov_line
+        mov     dh,OVBOT-1
+        mov     dl,OVLEFT+2
+        call    ov_at
+        mov     ah,OVATTR
+        mov     al,'>'
+        stosw
+        mov     al,' '
+        stosw
+        mov     si,ov_input
+        mov     cl,[ov_len]
+        xor     ch,ch
+        jcxz    .cur
+.c:     lodsb
+        stosw
+        loop    .c
+.cur:   mov     al,0DBh                         ; full block as the cursor
+        mov     ah,OVATTR
+        stosw
+        push    cs
+        pop     es
+        ret
+
+ov_t_title db   ' Easy DOS Agent - chat with the AI ',0
+ov_t_keys  db   ' Enter: send   Esc: close ',0
+ov_t_hint  db   'Type a message for the AI on the PC and press Enter.',10
+           db   '(The AI has to be listening to this machine.)',0
+ov_t_you   db   'You: ',0
+ov_t_wait  db   'Waiting for the answer...',0
 
 process:
         mov     ax,[rxbuf+12]
@@ -812,9 +1234,13 @@ hello_data:                                     ; writes the HELLO data at DI
         mov     al,[has_files]                  ; flags: bit 0 = call-home mode,
         shl     al,1                            ;        bit 1 = SCAN available,
         or      al,[has_kbc]                    ;        bit 2 = file operations,
-        shl     al,1                            ;        bit 3 = mailbox (CHAT.COM)
-        or      al,[host_mode]
+        shl     al,1                            ;        bit 3 = mailbox (CHAT.COM),
+        or      al,[host_mode]                  ;        bit 4 = KEYB loaded
         or      al,8
+        cmp     byte [keyb],0
+        je      .nk
+        or      al,16
+.nk:
         stosb
         mov     ax,[rxcount]
         stosw
@@ -828,6 +1254,8 @@ hello_data:                                     ; writes the HELLO data at DI
         stosb
         mov     si,myname
         rep     movsb
+        mov     ax,[codepage]                   ; after the name: code page
+        stosw
         ret
 
 ; VIDEO: what the BIOS data area says about the screen
@@ -960,10 +1388,18 @@ op_file:
         call    dos_safe
         pop     ax
         jnc     .go
-        cmp     byte [in28],0                   ; count timer ticks only
-        jne     .wait
-        inc     byte [hold_ticks]
-        cmp     byte [hold_ticks],HOLDMAX
+        push    ds                              ; how long has it waited?
+        mov     bx,40h                          ; (BIOS tick count, so it does not
+        mov     ds,bx                           ; matter how often we try)
+        mov     bx,[6Ch]
+        pop     ds
+        cmp     byte [hold_ticks],0
+        jne     .since
+        mov     byte [hold_ticks],1
+        mov     [hold_start],bx
+        jmp     short .wait
+.since: sub     bx,[hold_start]
+        cmp     bx,HOLDMAX-1                    ; the first try counts as one
         jb      .wait
         mov     byte [hold_ticks],0
         mov     byte [txbuf+48],4               ; DOS stayed busy
@@ -1726,6 +2162,16 @@ init:
         jb      .nofiles
 .files: mov     byte [has_files],1
 .nofiles:
+        mov     ax,6601h                        ; active code page (DOS 3.3+)
+        int     21h
+        jc      .nocp
+        mov     [codepage],bx
+.nocp:  mov     ax,0AD80h                       ; KEYB loaded?
+        int     2Fh
+        cmp     al,0FFh
+        jne     .nokeyb
+        mov     byte [keyb],1
+.nokeyb:
         mov     ah,34h                          ; InDOS flag
         int     21h
         mov     [indos_ptr],bx

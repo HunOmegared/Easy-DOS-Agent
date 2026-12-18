@@ -32,6 +32,8 @@ type fakeAgent struct {
 	msgID   byte
 	msg     string
 	answer  string
+	cp      uint16 // code page reported in HELLO (0: old agent, not reported)
+	keyb    bool   // a keyboard driver is loaded
 }
 
 func newFakeAgent(t *testing.T) *fakeAgent {
@@ -119,8 +121,15 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 			flags |= flagFiles
 		}
 		flags |= flagMailbox
+		if f.keyb {
+			flags |= flagKeyb
+		}
 		d := []byte{1, 0, 1, 6, 22, flags, 0, 0, 0, 0, 0, 0}
-		return append(append(d, 4), "FAKE"...)
+		d = append(append(d, 4), "FAKE"...)
+		if f.cp != 0 {
+			d = binary.LittleEndian.AppendUint16(d, f.cp)
+		}
+		return d
 	case opVideo:
 		m := f.mem[0x400:]
 		d := []byte{m[0x49]}
@@ -563,7 +572,7 @@ func (f *fakeAgent) fileOp(op byte, a []byte) []byte {
 }
 
 func TestDOSText(t *testing.T) {
-	b, err := toDOSText("FILES=40\nDEVICE=C:\\DOS\\HIMEM.SYS\n╔═╗ é\n")
+	b, err := toDOSText("FILES=40\nDEVICE=C:\\DOS\\HIMEM.SYS\n╔═╗ é\n", codePage(437))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,14 +580,14 @@ func TestDOSText(t *testing.T) {
 	if !bytes.Equal(b, want) {
 		t.Fatalf("toDOSText: % X", b)
 	}
-	back, ok := fromDOSText(append(b, 0x1A))
+	back, ok := fromDOSText(append(b, 0x1A), codePage(437))
 	if !ok || back != "FILES=40\nDEVICE=C:\\DOS\\HIMEM.SYS\n╔═╗ é\n" {
 		t.Fatalf("fromDOSText: %q %v", back, ok)
 	}
-	if _, err := toDOSText("ő"); err == nil {
+	if _, err := toDOSText("ő", codePage(437)); err == nil {
 		t.Fatal("ő is not in code page 437")
 	}
-	if _, ok := fromDOSText([]byte{'M', 'Z', 0, 1}); ok {
+	if _, ok := fromDOSText([]byte{'M', 'Z', 0, 1}, codePage(437)); ok {
 		t.Fatal("binary taken as text")
 	}
 	for _, p := range []string{`CONFIG.SYS`, `\DOS`, `C:DOS`, "C:\\\x01"} {
@@ -625,7 +634,7 @@ func TestFileTools(t *testing.T) {
 	if !strings.Contains(out, "checked") || !strings.Contains(out, "old version is saved") {
 		t.Fatalf("write: %s", out)
 	}
-	want, _ := toDOSText(big)
+	want, _ := toDOSText(big, codePage(437))
 	if !bytes.Equal(f.files[`C:\CONFIG.SYS`], want) {
 		t.Fatal("the file on the fake DOS differs")
 	}
@@ -749,5 +758,91 @@ func TestChat(t *testing.T) {
 	}
 	if f.answer != "Szia! El\x94bb megn\x82zem.\n\xC9\xCD\xBB" {
 		t.Fatalf("answer bytes: %q", f.answer)
+	}
+}
+
+func TestCodePage852(t *testing.T) {
+	cp := codePage(852)
+	b, err := toDOSText("Árvíztűrő tükörfúrógép ╔═╗\n", cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte("\xB5rv\xA1zt\xFBr\x8B t\x81k\x94rf\xA3r\xA2g\x82p \xC9\xCD\xBB\r\n")
+	if !bytes.Equal(b, want) {
+		t.Fatalf("toDOSText 852: % X", b)
+	}
+	back, ok := fromDOSText(b, cp)
+	if !ok || back != "Árvíztűrő tükörfúrógép ╔═╗\n" {
+		t.Fatalf("fromDOSText 852: %q", back)
+	}
+	if codePage(1234).Number != 437 || codePage(850).Rune(0x9B) != 'ø' {
+		t.Fatal("fallback or 850 table wrong")
+	}
+	if l := textLines([]byte{0x8B, 7, 0xFB, 7}, 2, 1, cp); l[0] != "őű" {
+		t.Fatalf("screen 852: %q", l[0])
+	}
+	if c, _ := chatText("Úgy működik.", cp); string(c) != "\xE9gy m\xFBk\x94dik." {
+		t.Fatalf("chat 852: % X", c)
+	}
+	if c, _ := chatText("Úgy működik. – „ok”", codePage(437)); string(c) != "Ugy m\x81k\x94dik. - \"ok\"" {
+		t.Fatalf("chat 437: %q", c)
+	}
+}
+
+func TestHelloCodePage(t *testing.T) {
+	f := newFakeAgent(t)
+	f.cp, f.keyb = 852, true
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	a, err := s.Get("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := a.Hello()
+	if err != nil || h.CodePage != 852 || !strings.Contains(h.String(), "code page 852") || !strings.Contains(h.String(), "KEYB") {
+		t.Fatalf("hello: %+v %v", h, err)
+	}
+	if a.CP().Number != 852 {
+		t.Fatal("agent code page not taken from HELLO")
+	}
+	f2 := newFakeAgent(t) // an older agent says nothing: 437
+	s2 := &Selector{Port: f2.addr().Port, ListenPort: -1, Fixed: f2.addr().String(), Wait: 300 * time.Millisecond}
+	defer s2.Close()
+	a2, _ := s2.Get("")
+	if a2.CP().Number != 437 {
+		t.Fatal("old agent: want 437")
+	}
+}
+
+func TestSplitForKeyb(t *testing.T) {
+	got := splitForKeyb("edit z.txt{ENTER}{ALT+F}{DOWN}x{{y}}{ESC}")
+	want := []typingPart{{true, "edit z.txt{ENTER}"}, {false, "{ALT+F}{DOWN}"}, {true, "x{{y}}{ESC}"}}
+	if len(got) != len(want) {
+		t.Fatalf("parts: %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("part %d: %+v", i, got[i])
+		}
+	}
+}
+
+func TestTypeWithKeyb(t *testing.T) {
+	f := newFakeAgent(t)
+	f.kbc, f.keyb, f.cp = true, true, 852
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	out, err := findTool("dos_type").Run(s, map[string]any{"text": "zó{F10}", "wait_ms": 0.0})
+	if err != nil || !strings.Contains(out, "BIOS buffer") {
+		t.Fatalf("keyb typing: %q %v", out, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.keys) != 2 || f.keys[0] != uint16(scanOf['z'])<<8|'z' || f.keys[1] != 0xA2 {
+		t.Fatalf("BIOS keys: % X", f.keys)
+	}
+	want, _ := ParseScanCodes("{F10}")
+	if !bytes.Equal(f.scans, want) {
+		t.Fatalf("scan codes: % X", f.scans)
 	}
 }

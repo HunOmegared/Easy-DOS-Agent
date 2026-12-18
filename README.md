@@ -2,7 +2,7 @@
 
 Lets an **AI agent** (or you, or a script) use a real **MS-DOS PC** over the
 network: read its screen and type on its keyboard, while any text-mode program
-runs. A tiny TSR on the DOS side (`EDA.COM`, about 8.5 KB, runs on an 8088)
+runs. A tiny TSR on the DOS side (`EDA.COM`, about 13 KB, runs on an 8088)
 talks to the network card's packet driver directly; a small **host program** on
 a modern PC (`edahost`) offers the DOS machine to AI apps through **MCP**, and
 to people through the command line.
@@ -132,8 +132,16 @@ Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_type`, `dos_peek`,
 ### Chatting from the DOS machine
 
 Ask the AI on the PC to listen to the DOS machine (it calls `dos_wait_message`
-and answers with `dos_reply`), then run `CHAT` on the DOS machine and type.
-The AI can look at the machine and change it while you talk.
+and answers with `dos_reply`), then press **both Shift keys** together on the
+DOS machine: a chat window opens over the screen (text modes, 80x25), whatever
+program is running. Type, press Enter, the answer appears in the window; Esc
+closes it and puts the screen back. The program underneath waits meanwhile.
+`CHAT` does the same from the command line. The AI can look at the machine and
+change it while you talk.
+
+The agent tells the host the active code page, so with `KEYB HU,852` the
+screen, the answers and text files show Hungarian letters correctly, and
+typing still works (text goes through the BIOS buffer, not as US scan codes).
 
 To survive a restart (`dos_reboot`, or after changing `CONFIG.SYS`), load the
 packet driver, DHCP and `EDA` at the end of `AUTOEXEC.BAT`, e.g.:

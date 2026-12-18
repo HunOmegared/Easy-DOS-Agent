@@ -15,7 +15,7 @@ AI app (Claude Desktop, Claude Code, Codex, Cursor, a local model...)
    |  MCP (stdio)            or: command line, scripts
 edahost  (Windows / Linux / macOS, Go, one executable)
    |  UDP, port 6510
-EDA.COM  (DOS TSR, about 4.5 KB) + the card's packet driver
+EDA.COM  (DOS TSR, about 13 KB) + the card's packet driver
 ```
 
 ### Why a TSR without TCP/IP
@@ -54,6 +54,19 @@ both, everything else to the program, through the same two upcalls a driver
 makes. When the agent's buffer is busy (a file request waits for DOS), frames
 go straight into the program's buffer, so its traffic never stops. The agent
 calls the real driver with a far call, not through the interrupt.
+
+### Chat window
+
+Both Shift keys held together (seen in the BIOS shift flags on the timer
+tick, with a latch) ask for the window. It opens on the next moment when DOS
+is not busy (timer with InDOS=0, or INT 28h at the prompt), so file requests
+can still run while it is open. The window is a modal loop on the agent's own
+stack with interrupts on: it saves the 80x25 text page, draws directly into
+video memory (no BIOS video calls), takes keys straight from the BIOS buffer
+(already translated by KEYB), serves incoming frames and beacons, and on Esc
+puts the screen back. Graphics modes and other text sizes are left alone.
+It shares the mailbox with `CHAT.COM`. About 4 KB of the resident size is the
+saved screen.
 
 ### Configuration
 

@@ -199,16 +199,8 @@ func (a *Agent) Mkdir(path string) error {
 
 // --- text <-> DOS (code page 437, CR LF) -------------------------------------
 
-var cp437reverse = func() map[rune]byte {
-	m := map[rune]byte{}
-	for i := 0x80; i < 0x100; i++ {
-		m[cp437table[i]] = byte(i)
-	}
-	return m
-}()
-
-// toDOSText converts UTF-8 text to code page 437 with CR LF line ends.
-func toDOSText(s string) ([]byte, error) {
+// toDOSText converts UTF-8 text to the DOS code page with CR LF line ends.
+func toDOSText(s string, cp *CodePage) ([]byte, error) {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	var out []byte
 	for _, r := range s {
@@ -218,9 +210,9 @@ func toDOSText(s string) ([]byte, error) {
 		case r == '\t' || (r >= 0x20 && r < 0x7F):
 			out = append(out, byte(r))
 		default:
-			b, ok := cp437reverse[r]
+			b, ok := cp.Byte(r)
 			if !ok {
-				return nil, fmt.Errorf("character %q does not exist in the DOS code page (437)", r)
+				return nil, fmt.Errorf("character %q does not exist in the DOS machine's code page (%d)", r, cp.Number)
 			}
 			out = append(out, b)
 		}
@@ -229,7 +221,7 @@ func toDOSText(s string) ([]byte, error) {
 }
 
 // fromDOSText gives the text of a DOS file, or ok=false if it looks binary.
-func fromDOSText(b []byte) (string, bool) {
+func fromDOSText(b []byte, cp *CodePage) (string, bool) {
 	b = bytes.TrimRight(b, "\x1a") // DOS end-of-file marker
 	ctrl := 0
 	for _, c := range b {
@@ -251,7 +243,7 @@ func fromDOSText(b []byte) (string, bool) {
 		case c == '\r' || c == '\n' || c == '\t':
 			sb.WriteByte(c)
 		default:
-			sb.WriteRune(cp437(c))
+			sb.WriteRune(cp.Rune(c))
 		}
 	}
 	return sb.String(), true

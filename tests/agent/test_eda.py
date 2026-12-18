@@ -12,7 +12,7 @@ import fnmatch
 import struct
 import sys
 import os
-from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UC_HOOK_INTR, UC_HOOK_INSN
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UC_HOOK_INTR, UC_HOOK_INSN, UC_HOOK_CODE
 from unicorn.x86_const import *
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -301,6 +301,8 @@ class Machine:
         if intno == 0x21:
             self.dos(ah, al)
         elif intno == 0x2F:
+            if ax == 0xAD80 and getattr(self, 'keyb', False):
+                self.w(UC_X86_REG_AX, 0xADFF)
             if ax == 0x4A10:
                 self.smartdrv_commit = self.r(UC_X86_REG_BX) == 1
             if ah == 0xE7 and al == 0 and self.installed_seg is not None:
@@ -339,6 +341,10 @@ class Machine:
             self.out.append(dx & 0xFF)
         elif ah == 0x30:
             self.w(UC_X86_REG_AX, self.dosver)
+        elif ah == 0x66 and al == 1:
+            self.w(UC_X86_REG_BX, getattr(self, 'codepage', 437))
+            self.w(UC_X86_REG_DX, 437)
+            self.set_cf(False)
         elif ah == 0x34:
             self.w(UC_X86_REG_ES, 0x70)
             self.w(UC_X86_REG_BX, 1)
@@ -481,6 +487,8 @@ class Machine:
         self.call_far(seg, off, {UC_X86_REG_DS: 0x4444}, interrupt=True)
 
     def tick(self):
+        t = struct.unpack("<I", bytes(self.mu.mem_read(0x46C, 4)))[0] + 1
+        self.mu.mem_write(0x46C, struct.pack("<I", t))      # as the BIOS does
         seg, off = self.vectors[0x08]
         self.call_far(seg, off, dict(self.TICK_REGS), interrupt=True)
         self.tick_regs_ok = all(self.r(reg) == val for reg, val in self.TICK_REGS.items()) \
@@ -546,7 +554,7 @@ def main():
     out = m.out.decode("latin-1")
     print(out)
     check("install: stays resident (AH=31h)", m.resident is not None and code == 0)
-    check("install: resident size below 9 KB", m.resident is not None and m.resident * 16 < 9216)
+    check("install: resident size below 14 KB", m.resident is not None and m.resident * 16 < 14336)
     check("install: IP, port, name, INT from MTCP.CFG in the message",
           "192.168.1.50 UDP port 6510, name RETRO486, packet driver INT 60h" in out)
     check("install: INT 08h, 13h, 28h, 2Fh and the packet driver INT hooked",
@@ -1143,8 +1151,119 @@ def main():
     code = m5.run_com(PROG_SEG, b" /bogus")
     check("bad option: usage shown", code == 1 and "Usage" in m5.out.decode("latin-1"))
 
+    test_overlay()
+
     print("\n%d failure(s)" % failures)
     return failures
+
+
+def symbols():
+    """Label offsets of EDA.ASM, from a NASM map file."""
+    import subprocess, tempfile
+    src = os.path.abspath(os.path.join(HERE, "..", "..", "agent", "EDA.ASM"))
+    d = tempfile.mkdtemp()
+    w = os.path.join(d, "w.asm")
+    with open(w, "w") as f:
+        f.write("[map symbols %s]\n%%include \"%s\"\n" % (os.path.join(d, "m.map"), src))
+    subprocess.run(["nasm", "-f", "bin", w, "-o", os.path.join(d, "o.com")], check=True)
+    sym = {}
+    for line in open(os.path.join(d, "m.map")):
+        p = line.split()
+        if len(p) == 3 and all(c in "0123456789ABCDEFabcdef" for c in p[0]):
+            sym[p[2]] = int(p[1], 16)
+    return sym
+
+
+def test_overlay():
+    """The chat window: both Shift keys, typing, the answer, Esc."""
+    sym = symbols()
+    m = Machine(b"PACKETINT 0x60\r\nipaddr 192.168.1.50\r\nNETMASK 255.255.255.0\r\nHOSTNAME retro486\r\n")
+    m.codepage, m.keyb = 852, True
+    m.run_com(PROG_SEG, b"")
+    check("overlay: resident code where the map says", m.vectors[0x08] == (PROG_SEG, sym["int08"]))
+    hip = [k for k, v in m.handles.items() if v[0] == b"\x08\x00"][0]
+    seq = [300]
+
+    def fcall(op, args):
+        seq[0] += 1
+        m.sent.clear()
+        m.deliver(udp_frame(req(op, seq[0], args)), hip)
+        m.tick()
+        return parse_reply(m.sent[0]) if m.sent else None
+
+    rep = fcall(1, b"")
+    check("HELLO: KEYB flag (bit 4) and code page 852 after the name",
+          rep is not None and rep[3][5] & 16 and rep[3].endswith(b"RETRO486" + struct.pack("<H", 852)))
+
+    screen = bytes((0x30 + (i // 2) % 40) if i % 2 == 0 else 0x07 for i in range(4000))
+    m.mu.mem_write(lin(0xB800, 0), screen)
+    m.mu.mem_write(0x449, b"\x03")
+    m.mu.mem_write(0x44A, b"\x50\x00")
+    m.mu.mem_write(0x44E, b"\x00\x00")
+    m.mu.mem_write(0x484, b"\x18")
+    m.mu.mem_write(0x41A, b"\x1E\x00\x1E\x00")
+    snaps = {}
+
+    def text(row):
+        return m.mem(0xB800, row * 160, 160)[::2].decode("cp437")
+
+    def snap(name):
+        return lambda: snaps.__setitem__(name, [text(r) for r in range(25)])
+
+    def answer():
+        a = b"Hi! I am the AI on the PC.\nI can see your screen."
+        m.mu.mem_write(lin(PROG_SEG, sym["out_text"]), a)
+        m.mu.mem_write(lin(PROG_SEG, sym["out_len"]), struct.pack("<H", len(a)))
+
+    script = [snap("open")] + [ord(c) for c in "hi!"] + [8, 13, snap("sent"), answer, None, snap("answer")]
+    polls = [0]
+
+    def on_poll(uc, addr, size, user):
+        polls[0] += 1
+        if polls[0] > 2000:
+            uc.emu_stop()
+            return
+        head, tail = struct.unpack("<HH", bytes(uc.mem_read(0x41A, 4)))
+        if head != tail:
+            return
+        item = script.pop(0) if script else 27
+        if item is None:
+            return
+        if callable(item):
+            item()
+            return
+        uc.mem_write(0x400 + tail, bytes([item, 0]))
+        tail += 2
+        if tail >= 0x3E:
+            tail = 0x1E
+        uc.mem_write(0x41C, struct.pack("<H", tail))
+
+    a = lin(PROG_SEG, sym["ov_getkey"])
+    h = m.mu.hook_add(UC_HOOK_CODE, on_poll, begin=a, end=a)
+    m.mu.mem_write(0x417, b"\x03")                    # both Shift keys down
+    m.tick()
+    m.mu.hook_del(h)
+    o = snaps.get("open", [""] * 25)
+    check("both Shifts: window drawn with frame and title",
+          "\u2554" in o[2] and "chat with the AI" in o[2] and "\u255a" in o[22])
+    check("outside the window the screen is untouched", o[0] == text(0) and o[24] == text(24) and o[5][:2] == text(5)[:2])
+    check("empty window: hint shown", "Type a message" in o[3])
+    s1 = snaps.get("sent", [""] * 25)
+    check("after Enter: 'You: hi' (backspace worked) and 'Waiting'",
+          "You: hi" in s1[3] and "hi!" not in s1[3] and "Waiting" in s1[5])
+    s2 = snaps.get("answer", [""] * 25)
+    check("the answer appears in the window, line by line",
+          "Hi! I am the AI on the PC." in s2[5] and "I can see your screen." in s2[6])
+    check("Esc: the screen is restored exactly", m.mem(0xB800, 0, 4000) == screen)
+    check("window closed, timer returned normally", m.tick_regs_ok and polls[0] < 2000)
+    rep = fcall(13, b"\x00")
+    check("the message went into the mailbox (MSGGET)", rep is not None and rep[3] == b"\x01\x02hi")
+    m.mu.mem_write(0x449, b"\x12")                    # graphics: no window
+    m.mu.mem_write(0x417, b"\x00")
+    m.tick()
+    m.mu.mem_write(0x417, b"\x03")
+    m.tick()
+    check("graphics mode: no window, nothing drawn", m.mem(0xB800, 0, 4000) == screen and m.tick_regs_ok)
 
 
 if __name__ == "__main__":

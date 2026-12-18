@@ -28,7 +28,8 @@ const (
 	opScan   = 6
 
 	flagCallHome = 1
-	flagKBC      = 2 // keyboard controller: SCAN works
+	flagKBC      = 2  // keyboard controller: SCAN works
+	flagKeyb     = 16 // a keyboard driver (KEYB) is loaded: not the US layout
 )
 
 // Every request: 'E' 'D' version op seq(le16) args...
@@ -62,22 +63,35 @@ type Hello struct {
 	RxCount, Drops      uint16
 	TxCount             uint16
 	Name                string
+	CodePage            int // active code page on the DOS machine (0: not reported)
 }
 
 func parseHello(d []byte) (Hello, error) {
 	if len(d) < 13 || len(d) < 13+int(d[12]) {
 		return Hello{}, errors.New("short HELLO reply")
 	}
+	cp := 0
+	if n := 13 + int(d[12]); len(d) >= n+2 { // newer agents add the code page
+		cp = int(binary.LittleEndian.Uint16(d[n:]))
+	}
 	return Hello{
-		Proto: d[0], Major: d[1], Minor: d[2], DOSMajor: d[3], DOSMinor: d[4], Flags: d[5],
+		CodePage: cp,
+		Proto:    d[0], Major: d[1], Minor: d[2], DOSMajor: d[3], DOSMinor: d[4], Flags: d[5],
 		RxCount: binary.LittleEndian.Uint16(d[6:]), Drops: binary.LittleEndian.Uint16(d[8:]),
 		TxCount: binary.LittleEndian.Uint16(d[10:]), Name: string(d[13 : 13+int(d[12])]),
 	}, nil
 }
 
 func (h Hello) String() string {
-	return fmt.Sprintf("%s: Easy DOS Agent %d.%d, DOS %d.%02d (received %d, dropped %d, sent %d)",
+	s := fmt.Sprintf("%s: Easy DOS Agent %d.%d, DOS %d.%02d (received %d, dropped %d, sent %d)",
 		h.Name, h.Major, h.Minor, h.DOSMajor, h.DOSMinor, h.RxCount, h.Drops, h.TxCount)
+	if h.CodePage != 0 {
+		s += fmt.Sprintf(", code page %d", h.CodePage)
+	}
+	if h.Flags&flagKeyb != 0 {
+		s += ", keyboard driver (KEYB) loaded"
+	}
+	return s
 }
 
 // Video is the screen state from the BIOS data area.
@@ -137,6 +151,7 @@ type Agent struct {
 	flags    byte
 	flagsSet bool
 	name     string
+	cp       *CodePage
 	lastMsg  byte // number of the last CHAT message seen
 }
 
@@ -147,9 +162,17 @@ func (a *Agent) Flags() (byte, error) {
 		if err != nil {
 			return 0, err
 		}
-		a.flags, a.flagsSet, a.name = h.Flags, true, h.Name
+		a.flags, a.flagsSet, a.name, a.cp = h.Flags, true, h.Name, codePage(h.CodePage)
 	}
 	return a.flags, nil
+}
+
+// CP returns the code page of the DOS machine (437 if it cannot be asked).
+func (a *Agent) CP() *CodePage {
+	if _, err := a.Flags(); err != nil || a.cp == nil {
+		return codePages[437]
+	}
+	return a.cp
 }
 
 func (a *Agent) Close() {}
@@ -337,6 +360,19 @@ func (a *Agent) SendScanCodes(codes []byte) error {
 		}
 	}
 	return nil
+}
+
+// WaitBIOSBuffer waits until the program has read every key from the BIOS
+// keyboard buffer (head = tail at 0040:001A).
+func (a *Agent) WaitBIOSBuffer(max time.Duration) {
+	end := time.Now().Add(max)
+	for time.Now().Before(end) {
+		b, err := a.Peek(0x40, 0x1A, 4)
+		if err != nil || len(b) < 4 || b[0] == b[2] && b[1] == b[3] {
+			return
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
 }
 
 // WaitScanQueue waits until the agent has fed its whole queue (an empty SCAN

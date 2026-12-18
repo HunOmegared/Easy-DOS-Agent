@@ -46,30 +46,19 @@ func (a *Agent) ReadScreen() (Screen, error) {
 	if err != nil {
 		return Screen{Video: v}, err
 	}
-	return Screen{Video: v, Lines: textLines(raw, cols, rows)}, nil
+	return Screen{Video: v, Lines: textLines(raw, cols, rows, a.CP())}, nil
 }
 
-func textLines(raw []byte, cols, rows int) []string {
+func textLines(raw []byte, cols, rows int, cp *CodePage) []string {
 	lines := make([]string, rows)
 	for r := 0; r < rows; r++ {
 		var b strings.Builder
 		for c := 0; c < cols; c++ {
-			b.WriteRune(cp437(raw[(r*cols+c)*2]))
+			b.WriteRune(cp.Rune(raw[(r*cols+c)*2]))
 		}
 		lines[r] = strings.TrimRight(b.String(), " ")
 	}
 	return lines
-}
-
-// cp437 maps a screen character to Unicode, so box drawing shows correctly.
-func cp437(c byte) rune {
-	if c >= 0x20 && c < 0x7F {
-		return rune(c)
-	}
-	if c == 0 {
-		return ' '
-	}
-	return cp437table[c]
 }
 
 var cp437table = [256]rune{

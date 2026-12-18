@@ -2,7 +2,7 @@
 
 ## 0.1 (not released yet)
 
-* `EDA.COM`: TSR for DOS (8086 and up, about 4.5 KB resident). Own ARP / IPv4 /
+* `EDA.COM`: TSR for DOS (8086 and up, about 13 KB resident). Own ARP / IPv4 /
   UDP on top of the packet driver; configuration from the mTCP file
   (`IPADDR`, `HOSTNAME`, `PACKETINT`) or from the command line; `/U` removes it.
   Operations: `HELLO`, `VIDEO`, `PEEK`, `KEYS`.
@@ -19,6 +19,15 @@
   of every changed or deleted file saved on the PC and a read-back check.
 * Chat: `CHAT.COM` on the DOS machine, mailbox in the agent (INT 2Fh,
   `MSGGET`/`MSGPUT`), host tools `dos_wait_message` and `dos_reply`.
+* Chat window in the agent: both Shift keys open it over any text-mode
+  program; the screen is saved and restored, the network is served while it
+  is open, file requests still run.
+* Code pages: the agent reports the active code page and whether KEYB is
+  loaded; the host converts screen text, chat answers and text files with it
+  (437, 850, 852), and with KEYB types text through the BIOS buffer and only
+  special keys as scan codes.
+* The wait for a safe moment for file requests is measured with the BIOS
+  clock (5 seconds), also when INT 28h tries more often.
 * `REBOOT` (`dos_reboot`, `edahost reboot`): flushes the disk buffers,
   restarts, and the host waits until the agent is back.
 * The host follows an agent that restarted behind NAT (new address, same name).

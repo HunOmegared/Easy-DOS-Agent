@@ -87,7 +87,9 @@ var tools = []Tool{
 		Description: "Types on the DOS machine's keyboard, as if a person typed. " + KeyHelp +
 			" Example: \"dir /w{ENTER}\". Commands take time to run: read the screen afterwards " +
 			"(wait_ms waits before returning). On AT and newer machines the keys go through the " +
-			"keyboard controller, so menus and games with their own keyboard handler get them too.",
+			"keyboard controller, so menus and games with their own keyboard handler get them too. When a " +
+			"keyboard driver (KEYB) is loaded, text goes through the BIOS buffer in the machine's code page " +
+			"(so accented letters work) and only special keys through the controller.",
 		Params: []Param{agentParam,
 			{Name: "text", Type: "string", Description: "What to type, with {KEY} names for special keys.", Required: true},
 			{Name: "wait_ms", Type: "integer", Description: "Milliseconds to wait after typing (0-30000, default 500)."},
@@ -114,14 +116,45 @@ var tools = []Tool{
 			if err != nil {
 				return "", err
 			}
+			f, ferr := a.Flags()
+			keyb := ferr == nil && f&flagKeyb != 0
 			if method == "auto" {
 				method = "bios"
-				if f, err := a.Flags(); err == nil && f&flagKBC != 0 {
+				if ferr == nil && f&flagKBC != 0 {
 					method = "keyboard"
 				}
 			}
 			var done string
-			if method == "keyboard" {
+			switch {
+			case method == "keyboard" && keyb:
+				// a keyboard driver is loaded: text through the BIOS buffer, special keys as scan codes
+				nk, ns := 0, 0
+				for _, p := range splitForKeyb(text) {
+					if p.bios {
+						keys, err := parseKeysCP(p.text, a.CP())
+						if err != nil {
+							return "", err
+						}
+						if err := a.SendKeys(keys); err != nil {
+							return "", err
+						}
+						a.WaitBIOSBuffer(10 * time.Second) // keep the order
+						nk += len(keys)
+						continue
+					}
+					codes, err := ParseScanCodes(p.text)
+					if err != nil {
+						return "", err
+					}
+					if err := a.SendScanCodes(codes); err != nil {
+						return "", err
+					}
+					a.WaitScanQueue(30 * time.Second)
+					ns++
+				}
+				done = fmt.Sprintf("Typed %d keys through the BIOS buffer and %d special key(s) through the keyboard "+
+					"controller (a keyboard driver is loaded, so text is not sent as US scan codes).", nk, ns)
+			case method == "keyboard":
 				codes, err := ParseScanCodes(text)
 				if err != nil {
 					return "", err
@@ -131,8 +164,8 @@ var tools = []Tool{
 				}
 				a.WaitScanQueue(30 * time.Second)
 				done = fmt.Sprintf("Typed through the keyboard controller (%d scan codes).", len(codes))
-			} else {
-				keys, err := ParseKeys(text)
+			default:
+				keys, err := parseKeysCP(text, a.CP())
 				if err != nil {
 					return "", err
 				}

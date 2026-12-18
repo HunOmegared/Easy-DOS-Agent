@@ -19,17 +19,24 @@ const (
 	maxAnswer   = 1000
 )
 
-// chatText makes an answer printable on the DOS screen (code page 437).
-func chatText(s string) (b []byte, cut bool) {
-	repl := strings.NewReplacer("\r", "", "ő", "ö", "Ő", "Ö", "ű", "ü", "Ű", "Ü", "’", "'", "‘", "'",
+// chatText makes an answer printable on the DOS screen in its code page.
+// Letters the code page lacks get a close relative (ő -> ö in 437), else '?'.
+func chatText(s string, cp *CodePage) (b []byte, cut bool) {
+	repl := strings.NewReplacer("\r", "", "’", "'", "‘", "'",
 		"“", "\"", "”", "\"", "„", "\"", "–", "-", "—", "-", "…", "...")
+	near := map[rune]rune{'ő': 'ö', 'Ő': 'Ö', 'ű': 'ü', 'Ű': 'Ü', 'Ú': 'U', 'Í': 'I', 'Ó': 'O', 'Á': 'A',
+		'ú': 'u', 'í': 'i', 'ó': 'o', 'á': 'a', 'é': 'e', 'É': 'E', 'ö': 'o', 'Ö': 'O', 'ü': 'u', 'Ü': 'U'}
 	for _, r := range repl.Replace(s) {
 		switch {
 		case r == '\n' || r == '\t' || (r >= 0x20 && r < 0x7F):
 			b = append(b, byte(r))
 		default:
-			if c, ok := cp437reverse[r]; ok {
+			if c, ok := cp.Byte(r); ok {
 				b = append(b, c)
+			} else if c, ok := cp.Byte(near[r]); ok && near[r] != 0 {
+				b = append(b, c)
+			} else if n, ok := near[near[r]]; ok && n < 0x80 {
+				b = append(b, byte(n))
 			} else {
 				b = append(b, '?')
 			}
@@ -73,7 +80,7 @@ func init() {
 					}
 					if len(r.data) >= 2 && r.data[1] > 0 && len(r.data) >= 2+int(r.data[1]) {
 						a.lastMsg = r.data[0]
-						text, _ := fromDOSText(r.data[2 : 2+int(r.data[1])])
+						text, _ := fromDOSText(r.data[2:2+int(r.data[1])], a.CP())
 						return fmt.Sprintf("Message from the user at the DOS machine: %s", text), nil
 					}
 					if len(r.data) >= 1 {
@@ -89,14 +96,15 @@ func init() {
 		Tool{
 			Name: "dos_reply",
 			Description: "Shows an answer to the user at the DOS machine (in CHAT.COM), up to 1000 characters, " +
-				"plain text, code page 437. Keep it short: the DOS screen is 80x25.",
+				"plain text (accented letters the DOS code page lacks are simplified). Keep it short: " +
+				"the chat window shows about 16 lines of 72 characters.",
 			Params: []Param{agentParam, {Name: "text", Type: "string", Description: "The answer.", Required: true}},
 			Run: func(s *Selector, args map[string]any) (string, error) {
-				b, cut := chatText(str(args, "text"))
 				a, err := s.Get(str(args, "agent"))
 				if err != nil {
 					return "", err
 				}
+				b, cut := chatText(str(args, "text"), a.CP())
 				if _, err := a.call(opMsgPut, b); err != nil {
 					return "", err
 				}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // scan codes of the US keyboard for printable characters: unshifted, shifted
@@ -53,10 +54,24 @@ const KeyHelp = `Text is typed as it is. Special keys go in braces: {ENTER} {ESC
 A newline in the text is the same as {ENTER}.`
 
 // ParseKeys turns text with {KEY} names into BIOS key codes.
-func ParseKeys(s string) ([]uint16, error) {
+func ParseKeys(s string) ([]uint16, error) { return parseKeysCP(s, codePages[437]) }
+
+// parseKeysCP is ParseKeys for a machine with code page cp: letters like é or ő
+// go into the BIOS buffer as their byte in that code page.
+func parseKeysCP(s string, cp *CodePage) ([]uint16, error) {
 	var out []uint16
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		if c >= 0x80 {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			b, ok := cp.Byte(r)
+			if !ok || b < 0x80 {
+				return nil, fmt.Errorf("character %q cannot be typed (not in the DOS machine's code page %d)", r, cp.Number)
+			}
+			out = append(out, uint16(b))
+			i += size - 1
+			continue
+		}
 		switch {
 		case c == '{' && i+1 < len(s) && s[i+1] == '{':
 			out = append(out, uint16(scanOf['['])<<8|'{')
@@ -84,7 +99,7 @@ func ParseKeys(s string) ([]uint16, error) {
 		case c >= 0x20 && c < 0x7F:
 			out = append(out, uint16(scanOf[c])<<8|uint16(c))
 		default:
-			return nil, fmt.Errorf("character %q cannot be typed (US keyboard, ASCII only)", rune(c))
+			return nil, fmt.Errorf("character %q cannot be typed", rune(c))
 		}
 	}
 	return out, nil
@@ -117,4 +132,50 @@ func namedKey(n string) (uint16, error) {
 		}
 	}
 	return 0, fmt.Errorf("unknown key {%s}", n)
+}
+
+// typingPart is a piece of text typed one way: through the BIOS buffer
+// (bios=true) or as scan codes through the keyboard controller.
+type typingPart struct {
+	bios bool
+	text string
+}
+
+// keys whose BIOS code does not depend on the keyboard layout
+var biosSafeKeys = map[string]bool{"ENTER": true, "ESC": true, "TAB": true, "BS": true,
+	"BACKSPACE": true, "SPACE": true}
+
+// splitForKeyb splits text for a machine with a keyboard driver (KEYB): scan
+// codes would be translated with the local layout (on a Hungarian keyboard Y
+// and Z swap and most symbols move), so text goes into the BIOS buffer as it
+// is, and only keys like {F10}, {UP} or {ALT+F} go through the controller,
+// where programs with their own keyboard handler (menus) see them.
+func splitForKeyb(s string) []typingPart {
+	var parts []typingPart
+	add := func(bios bool, t string) {
+		if n := len(parts); n > 0 && parts[n-1].bios == bios {
+			parts[n-1].text += t
+			return
+		}
+		parts = append(parts, typingPart{bios, t})
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '{' && i+1 < len(s) && s[i+1] == '{' {
+			add(true, "{{")
+			i++
+			continue
+		}
+		if c == '{' {
+			end := strings.IndexByte(s[i:], '}')
+			if end > 0 {
+				name := strings.ToUpper(s[i+1 : i+end])
+				add(biosSafeKeys[name], s[i:i+end+1])
+				i += end
+				continue
+			}
+		}
+		add(true, s[i:i+1]) // bytes, so UTF-8 letters stay whole
+	}
+	return parts
 }
