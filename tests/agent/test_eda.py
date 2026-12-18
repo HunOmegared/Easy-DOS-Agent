@@ -1258,6 +1258,19 @@ def test_overlay():
     check("window closed, timer returned normally", m.tick_regs_ok and polls[0] < 2000)
     rep = fcall(13, b"\x00")
     check("the message went into the mailbox (MSGGET)", rep is not None and rep[3] == b"\x01\x02hi")
+    long = "".join(chr(0x41 + i % 26) for i in range(120))
+    script[:] = [ord(c) for c in long] + [snap("long"), 13]
+    polls[0] = 0
+    m.mu.mem_write(0x417, b"\x00")
+    m.tick()
+    h = m.mu.hook_add(UC_HOOK_CODE, on_poll, begin=a, end=a)
+    m.mu.mem_write(0x417, b"\x03")
+    m.tick()
+    m.mu.hook_del(h)
+    ln = snaps.get("long", [""] * 25)[21]
+    check("long message: the input line scrolls, the end stays visible", "> " + long[-69:] + "\u2588" in ln)
+    rep = fcall(13, b"\x01")
+    check("long message: all 120 characters reach the mailbox", rep is not None and rep[3] == b"\x02\x78" + long.encode())
     m.mu.mem_write(0x449, b"\x12")                    # graphics: no window
     m.mu.mem_write(0x417, b"\x00")
     m.tick()

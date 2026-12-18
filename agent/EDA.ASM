@@ -129,9 +129,9 @@ ov_wait   db    0               ; waiting for the answer
 ov_seg    dw    0
 ov_off    dw    0
 ov_len    db    0               ; input line
-ov_input  times OVW db 0
+ov_input  times INMAX db 0     ; up to 200 characters, the line scrolls
 ov_lastl  db    0               ; last message sent, shown as "You: ..."
-ov_last   times OVW db 0
+ov_last   times INMAX db 0
 ov_ansl   dw    0               ; answer being shown (in out_text)
 ov_row    db    0               ; drawing position
 ov_col    db    0
@@ -729,7 +729,7 @@ overlay:
         je      .bs
         cmp     al,32
         jb      .loop
-        cmp     byte [ov_len],OVW-4
+        cmp     byte [ov_len],INMAX
         jae     .loop
         mov     bl,[ov_len]
         xor     bh,bh
@@ -1004,10 +1004,16 @@ ov_inline:                                      ; the input line with a cursor b
         stosw
         mov     al,' '
         stosw
-        mov     si,ov_input
+        mov     si,ov_input                     ; show the end of the line
         mov     cl,[ov_len]
         xor     ch,ch
-        jcxz    .cur
+        cmp     cx,OVW-3
+        jbe     .show
+        mov     ax,cx
+        sub     ax,OVW-3
+        add     si,ax
+        mov     cx,OVW-3
+.show:  jcxz    .cur
 .c:     lodsb
         stosw
         loop    .c
