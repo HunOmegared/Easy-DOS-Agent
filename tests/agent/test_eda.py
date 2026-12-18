@@ -1259,7 +1259,7 @@ def test_overlay():
     rep = fcall(13, b"\x00")
     check("the message went into the mailbox (MSGGET)", rep is not None and rep[3] == b"\x01\x02hi")
     long = "".join(chr(0x41 + i % 26) for i in range(120))
-    script[:] = [ord(c) for c in long] + [snap("long"), 13]
+    script[:] = [ord(c) for c in long] + [snap("long"), lambda: snaps.__setitem__("attr", m.mem(0xB800, 21 * 160, 160)[1::2]), 13]
     polls[0] = 0
     m.mu.mem_write(0x417, b"\x00")
     m.tick()
@@ -1268,7 +1268,8 @@ def test_overlay():
     m.tick()
     m.mu.hook_del(h)
     ln = snaps.get("long", [""] * 25)[21]
-    check("long message: the input line scrolls, the end stays visible", "> " + long[-69:] + "\u2588" in ln)
+    check("long message: the input line scrolls, the end stays visible", "> " + long[-69:] + "\u2588" in ln
+          and set(snaps.get("attr", b"")[4:77]) == {0x1F})
     rep = fcall(13, b"\x01")
     check("long message: all 120 characters reach the mailbox", rep is not None and rep[3] == b"\x02\x78" + long.encode())
     m.mu.mem_write(0x449, b"\x12")                    # graphics: no window

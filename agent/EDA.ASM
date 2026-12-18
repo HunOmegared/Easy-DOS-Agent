@@ -1009,9 +1009,8 @@ ov_inline:                                      ; the input line with a cursor b
         xor     ch,ch
         cmp     cx,OVW-3
         jbe     .show
-        mov     ax,cx
-        sub     ax,OVW-3
-        add     si,ax
+        add     si,cx                           ; (not AX: AH holds the colour)
+        sub     si,OVW-3
         mov     cx,OVW-3
 .show:  jcxz    .cur
 .c:     lodsb
