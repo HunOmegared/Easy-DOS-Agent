@@ -134,6 +134,10 @@ ov_lastl  db    0               ; last message sent, shown as "You: ..."
 ov_last   times INMAX db 0
 ov_ansl   dw    0               ; answer being shown (in out_text)
 ov_row    db    0               ; drawing position
+ov_stat   db    0FFh            ; status shown in the frame (0FFh = not drawn)
+heard_at  dw    0               ; BIOS tick of the last MSGGET from the host
+heard_yes db    0               ; 1 = the host has asked at least once
+LISTENT   equ   364             ; ticks (20 s): asked within this = listening
 ov_col    db    0
 scrsave   times 2000 dw 0       ; the 80x25 text screen under the window
 
@@ -582,6 +586,8 @@ int2f:
         je      .put
         cmp     al,2
         je      .get
+        cmp     al,3
+        je      .lis
         or      al,al
         jnz     .chain
         mov     al,0FFh
@@ -591,6 +597,11 @@ int2f:
         pop     es
         iret
 .chain: jmp     far [cs:old2f]
+.lis:   call    listening                       ; AL=3: is the AI listening?
+        mov     al,0
+        jnc     .l0
+        inc     ax
+.l0:    iret
 .put:                                           ; DS:SI = message, CX = length
         push    cx
         push    si
@@ -715,6 +726,7 @@ overlay:
         mov     byte [beacon_due],0
         call    beacon
 .k:     call    feed_keys
+        call    ov_status
         cmp     word [out_len],0                ; the answer is here
         je      .key
         call    ov_take
@@ -773,6 +785,63 @@ overlay:
         pop     es
         mov     byte [ov_open],0
         ret
+
+; heard: the host asked for messages now. listening: CF=1 if it did lately.
+heard:  push    ds
+        push    ax
+        mov     ax,40h
+        mov     ds,ax
+        mov     ax,[6Ch]
+        mov     [cs:heard_at],ax
+        mov     byte [cs:heard_yes],1
+        pop     ax
+        pop     ds
+        ret
+listening:
+        push    ds
+        push    ax
+        cmp     byte [cs:heard_yes],0
+        je      .no
+        mov     ax,40h
+        mov     ds,ax
+        mov     ax,[6Ch]
+        sub     ax,[cs:heard_at]
+        cmp     ax,LISTENT
+        jae     .no
+        stc
+        jmp     short .r
+.no:    clc
+.r:     pop     ax
+        pop     ds
+        ret
+
+; ov_status: the bottom frame line, redrawn when the listening state changes
+ov_status:
+        call    listening
+        mov     al,0
+        adc     al,0
+        cmp     al,[ov_stat]
+        je      .same
+        mov     [ov_stat],al
+        push    ax
+        mov     dh,OVBOT
+        mov     al,0C8h
+        mov     bl,0CDh
+        mov     bh,0BCh
+        call    ov_line
+        mov     dh,OVBOT
+        mov     dl,OVLEFT+2
+        mov     si,ov_t_keys
+        call    ov_str
+        pop     ax
+        mov     si,ov_t_on
+        or      al,al
+        jnz     .draw
+        mov     si,ov_t_off
+.draw:  mov     dh,OVBOT
+        mov     dl,OVLEFT+30
+        call    ov_str
+.same:  ret
 
 ; ov_take: show the answer that came (out_text), mark it read
 ov_take:
@@ -902,11 +971,8 @@ ov_frame:
         mov     dl,OVLEFT+2
         mov     si,ov_t_title
         call    ov_str
-        mov     dh,OVBOT
-        mov     dl,OVLEFT+2
-        mov     si,ov_t_keys
-        call    ov_str
-        ret
+        mov     byte [ov_stat],0FFh             ; status line: drawn by ov_status
+        jmp     ov_status
 
 ; ov_body: clear the text area, then "You: ..." and the answer (wrapped)
 ov_body:
@@ -1026,7 +1092,9 @@ ov_inline:                                      ; the input line with a cursor b
 ov_t_title db   ' Easy DOS Agent - chat with the AI ',0
 ov_t_keys  db   ' Enter: send   Esc: close ',0
 ov_t_hint  db   'Type a message for the AI on the PC and press Enter.',10
-           db   '(The AI has to be listening to this machine.)',0
+           db   'If the AI is not listening, ask it on the PC: "watch the DOS machine".',0
+ov_t_on    db   ' AI is listening ',0
+ov_t_off   db   ' AI is not listening ',0
 ov_t_you   db   'You: ',0
 ov_t_wait  db   'Waiting for the answer...',0
 
@@ -1775,6 +1843,7 @@ f_pathcall:
 ; MSGGET last_id(1) -> id(1) len(1) text: the newest message from the DOS user
 ; if its number differs from last_id, else len 0 (asking again is harmless).
 op_msgget:
+        call    heard                           ; the AI is listening
         mov     al,[in_id]
         stosb
         cmp     word [req_len],6+1

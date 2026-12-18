@@ -846,3 +846,47 @@ func TestTypeWithKeyb(t *testing.T) {
 		t.Fatalf("scan codes: % X", f.scans)
 	}
 }
+
+func TestMCPProgress(t *testing.T) {
+	f := newFakeAgent(t)
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	old := progressEvery
+	progressEvery = 200 * time.Millisecond
+	defer func() { progressEvery = old }()
+	in := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"dos_wait_message",` +
+		`"arguments":{"timeout_s":1},"_meta":{"progressToken":"tok"}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"dos_wait_message","arguments":{"timeout_s":1}}}` + "\n"
+	var out, logs bytes.Buffer
+	if err := serveMCP(s, strings.NewReader(in), &out, &logs); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	progress, results := 0, 0
+	for _, l := range lines {
+		switch {
+		case strings.Contains(l, `"notifications/progress"`) && strings.Contains(l, `"tok"`):
+			progress++
+		case strings.Contains(l, "No message yet"):
+			results++
+		}
+	}
+	if progress < 2 || results != 2 || len(lines) != progress+2 {
+		t.Fatalf("progress %d, results %d:\n%s", progress, results, out.String())
+	}
+	if !strings.Contains(lines[len(lines)-1], `"id":8`) {
+		t.Fatal("no progress expected without a token")
+	}
+}
+
+func TestListSingleFile(t *testing.T) {
+	f := newFakeAgent(t)
+	f.files = map[string][]byte{`C:\DOS\EMM386.EXE`: make([]byte, 100)}
+	f.dirs = map[string]bool{`C:\DOS`: true}
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	out, err := findTool("dos_list_dir").Run(s, map[string]any{"path": `C:\DOS\EMM386.EXE`})
+	if err != nil || !strings.Contains(out, "EMM386.EXE") {
+		t.Fatalf("single file: %q %v", out, err)
+	}
+}

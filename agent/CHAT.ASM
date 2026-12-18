@@ -17,6 +17,12 @@ start:  mov     ax,MUXID*256
         jne     noagent
         mov     dx,m_hello
         call    print
+        mov     ax,MUXID*256+3                  ; is the AI listening? (older
+        int     2Fh                             ; agents leave AL=3)
+        cmp     al,1
+        je      again
+        mov     dx,m_deaf
+        call    print
 again:  mov     dx,m_you
         call    print
         mov     byte [inbuf],200
@@ -80,7 +86,8 @@ print:  mov     ah,9
         ret
 
 m_hello   db    'Chat with the AI through the Easy DOS Agent. Empty line: quit, Esc: stop waiting.',13,10
-          db    '(Ask the AI on the PC to listen to this machine first.)',13,10,13,10,'$'
+          db    13,10,'$'
+m_deaf    db    'The AI is not listening now. Ask it on the PC: "watch the DOS machine".',13,10,13,10,'$'
 m_you     db    'You> $'
 m_wait    db    'Waiting for the answer...$'
 m_cr      db    13,'                          ',13,'$'

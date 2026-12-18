@@ -12,7 +12,25 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"sync"
+	"time"
 )
+
+// lockedEncoder lets progress notifications and replies share stdout.
+type lockedEncoder struct {
+	mu  sync.Mutex
+	enc *json.Encoder
+}
+
+func (l *lockedEncoder) Encode(v any) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.enc.Encode(v)
+}
+
+// progressEvery is how often a long tool call reports progress, so clients
+// that reset their time limit on progress keep waiting (dos_wait_message).
+var progressEvery = 10 * time.Second
 
 type rpcRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -38,7 +56,7 @@ var supportedVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 // serveMCP answers requests from r on w until r ends.
 func serveMCP(s *Selector, r io.Reader, w io.Writer, logw io.Writer) error {
 	logger := log.New(logw, "edahost: ", log.LstdFlags)
-	enc := json.NewEncoder(w)
+	enc := &lockedEncoder{enc: json.NewEncoder(w)}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	for sc.Scan() {
@@ -55,7 +73,9 @@ func serveMCP(s *Selector, r io.Reader, w io.Writer, logw io.Writer) error {
 		if len(req.ID) == 0 { // notification
 			continue
 		}
+		stop := startProgress(enc, req)
 		result, rerr := handleMCP(s, req, logger)
+		stop()
 		resp := rpcResponse{JSONRPC: "2.0", ID: req.ID}
 		if rerr != nil {
 			resp.Error = rerr
@@ -137,4 +157,37 @@ func handleMCP(s *Selector, req rpcRequest, logger *log.Logger) (any, *rpcError)
 	default:
 		return nil, &rpcError{Code: -32601, Message: fmt.Sprintf("method %q not found", req.Method)}
 	}
+}
+
+// startProgress sends notifications/progress while a tools/call runs, when
+// the client gave a progress token. It returns a function that stops it.
+func startProgress(enc *lockedEncoder, req rpcRequest) func() {
+	var p struct {
+		Meta struct {
+			ProgressToken json.RawMessage `json:"progressToken"`
+		} `json:"_meta"`
+	}
+	if req.Method != "tools/call" || json.Unmarshal(req.Params, &p) != nil || len(p.Meta.ProgressToken) == 0 {
+		return func() {}
+	}
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		t := time.NewTicker(progressEvery)
+		defer t.Stop()
+		n := 0
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				n++
+				enc.Encode(map[string]any{"jsonrpc": "2.0", "method": "notifications/progress",
+					"params": map[string]any{"progressToken": p.Meta.ProgressToken, "progress": n,
+						"message": "still waiting"}})
+			}
+		}
+	}()
+	return func() { close(done); <-finished }
 }

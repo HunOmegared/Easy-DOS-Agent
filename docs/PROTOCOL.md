@@ -156,12 +156,17 @@ LIST returns at most 60 entries; when `more` is 1 the host asks again with
 
 `CHAT.COM` puts a line typed by the user into the agent's mailbox (INT 2Fh
 AX=E701h, DS:SI text, CX length) and polls for the answer (AX=E702h, ES:DI
-buffer of 1000 bytes; AL=1 and CX=length when one came).
+buffer of 1000 bytes; AL=1 and CX=length when one came). The chat window
+(both Shift keys) uses the same mailbox.
+
+Every MSGGET marks the AI as listening: for 20 seconds afterwards the chat
+window shows "AI is listening", and INT 2Fh AX=E703h returns AL=1 (else AL=0;
+older agents leave AL=3). `CHAT.COM` uses it to warn when nobody listens.
 
 MSGGET: argument last id (1). Data: id of the newest message (1), length (1),
 text; the length is 0 when the id equals the one given, so asking again is
-harmless. MSGPUT: the answer text (at most 1000 bytes, code page 437, LF line
-ends).
+harmless. MSGPUT: the answer text (at most 1000 bytes, in the machine's code
+page, LF line ends).
 
 ## Planned
 

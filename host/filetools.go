@@ -48,14 +48,22 @@ var fileTools = []Tool{
 			if err != nil {
 				return "", err
 			}
-			if !strings.ContainsAny(p, "*?") {
-				p = strings.TrimSuffix(p, `\`) + `\*.*`
-			}
 			a, err := fileAgent(s, args)
 			if err != nil {
 				return "", err
 			}
+			given := p
+			if !strings.ContainsAny(p, "*?") {
+				p = strings.TrimSuffix(p, `\`) + `\*.*`
+			}
 			list, err := a.List(p, true)
+			var de DOSError
+			if err != nil && errors.As(err, &de) && given != p && !strings.HasSuffix(given, `\`) {
+				// not a directory: maybe a single file (C:\DOS\EMM386.EXE)
+				if l2, err2 := a.List(given, true); err2 == nil && len(l2) > 0 {
+					list, err, p = l2, nil, given
+				}
+			}
 			if err != nil {
 				return "", err
 			}

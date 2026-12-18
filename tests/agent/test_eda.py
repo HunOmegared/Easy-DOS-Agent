@@ -1248,6 +1248,7 @@ def test_overlay():
           "\u2554" in o[2] and "chat with the AI" in o[2] and "\u255a" in o[22])
     check("outside the window the screen is untouched", o[0] == text(0) and o[24] == text(24) and o[5][:2] == text(5)[:2])
     check("empty window: hint shown", "Type a message" in o[3])
+    check("nobody asked yet: 'AI is not listening' in the frame", "AI is not listening" in o[22])
     s1 = snaps.get("sent", [""] * 25)
     check("after Enter: 'You: hi' (backspace worked) and 'Waiting'",
           "You: hi" in s1[3] and "hi!" not in s1[3] and "Waiting" in s1[5])
@@ -1268,6 +1269,15 @@ def test_overlay():
     m.tick()
     m.mu.hook_del(h)
     ln = snaps.get("long", [""] * 25)[21]
+    check("after MSGGET: 'AI is listening' in the frame",
+          "AI is listening" in snaps.get("long", [""] * 25)[22])
+    seg2f, off2f = m.vectors[0x2F]
+    m.call_far(seg2f, off2f, {UC_X86_REG_AX: 0xE703}, interrupt=True)
+    check("INT 2Fh AL=3: listening (AL=1)", m.r(UC_X86_REG_AX) & 0xFF == 1)
+    for _ in range(370):
+        m.mu.mem_write(0x46C, struct.pack("<I", struct.unpack("<I", m.mem(0, 0x46C, 4))[0] + 1))
+    m.call_far(seg2f, off2f, {UC_X86_REG_AX: 0xE703}, interrupt=True)
+    check("20 s without MSGGET: not listening (AL=0)", m.r(UC_X86_REG_AX) & 0xFF == 0)
     check("long message: the input line scrolls, the end stays visible", "> " + long[-69:] + "\u2588" in ln
           and set(snaps.get("attr", b"")[4:77]) == {0x1F})
     rep = fcall(13, b"\x01")

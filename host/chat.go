@@ -52,9 +52,11 @@ func init() {
 	tools = append(tools,
 		Tool{
 			Name: "dos_wait_message",
-			Description: "Waits for a message typed by the user at the DOS machine in CHAT.COM and returns it. " +
-				"Answer it with dos_reply (the user waits for that), then call dos_wait_message again to keep " +
-				"listening. Returns 'No message yet' after the timeout; then simply call it again.",
+			Description: "Waits for a message typed by the user at the DOS machine (chat window opened with both " +
+				"Shift keys, or CHAT.COM) and returns it. Answer it with dos_reply (the user waits for that), then " +
+				"call dos_wait_message again to keep listening. While you call it, the DOS chat window shows " +
+				"'AI is listening'. Returns 'No message yet' after the timeout; then simply call it again. " +
+				"If the user types only 'bye', 'stop' or 'vége', stop listening and say goodbye with dos_reply.",
 			Params: []Param{agentParam,
 				{Name: "timeout_s", Type: "integer", Description: "Seconds to wait (1-600, default 50)."}},
 			Run: func(s *Selector, args map[string]any) (string, error) {
@@ -96,7 +98,7 @@ func init() {
 		Tool{
 			Name: "dos_reply",
 			Description: "Shows an answer to the user at the DOS machine (in CHAT.COM), up to 1000 characters, " +
-				"plain text (accented letters the DOS code page lacks are simplified). Keep it short: " +
+				"plain text, in the DOS machine's code page (letters it lacks are simplified). Keep it short: " +
 				"the chat window shows about 16 lines of 72 characters.",
 			Params: []Param{agentParam, {Name: "text", Type: "string", Description: "The answer.", Required: true}},
 			Run: func(s *Selector, args map[string]any) (string, error) {

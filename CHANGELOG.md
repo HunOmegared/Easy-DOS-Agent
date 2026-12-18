@@ -22,6 +22,11 @@
 * Chat window in the agent: both Shift keys open it over any text-mode
   program; the screen is saved and restored, the network is served while it
   is open, file requests still run.
+* The chat window shows whether the AI is listening (it asked for messages in
+  the last 20 s); INT 2Fh AX=E703h for programs, `CHAT.COM` warns. Messages
+  up to 200 characters, the input line scrolls.
+* MCP: progress notifications during long tool calls; `dos_list_dir` also
+  takes a single file.
 * Code pages: the agent reports the active code page and whether KEYB is
   loaded; the host converts screen text, chat answers and text files with it
   (437, 850, 852), and with KEYB types text through the BIOS buffer and only
