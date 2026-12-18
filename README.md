@@ -139,8 +139,8 @@ closes it and puts the screen back. The program underneath waits meanwhile.
 `CHAT` does the same from the command line. The bottom of the window shows
 whether the AI is listening right now.
 
-The host sends MCP progress notifications while `dos_wait_message` waits,
-so clients that extend their time limit on progress can wait longer per call. The AI can look at the machine and
+`dos_wait_message` waits at most 55 seconds per call (Claude Desktop stops a
+tool call after about a minute); the AI simply calls it again. The AI can look at the machine and
 change it while you talk.
 
 The agent tells the host the active code page, so with `KEYB HU,852` the

@@ -25,6 +25,9 @@
 * The chat window shows whether the AI is listening (it asked for messages in
   the last 20 s); INT 2Fh AX=E703h for programs, `CHAT.COM` warns. Messages
   up to 200 characters, the input line scrolls.
+* A chat message is given to the host only once (a restarted host does not
+  get the old one again); `dos_wait_message` waits at most 55 s, because
+  Claude Desktop stops a call after about a minute even with progress.
 * MCP: progress notifications during long tool calls; `dos_list_dir` also
   takes a single file.
 * Code pages: the agent reports the active code page and whether KEYB is

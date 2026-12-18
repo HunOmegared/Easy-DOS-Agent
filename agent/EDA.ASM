@@ -136,7 +136,9 @@ ov_ansl   dw    0               ; answer being shown (in out_text)
 ov_row    db    0               ; drawing position
 ov_stat   db    0FFh            ; status shown in the frame (0FFh = not drawn)
 heard_at  dw    0               ; BIOS tick of the last MSGGET from the host
-heard_yes db    0               ; 1 = the host has asked at least once
+heard_yes db    0
+in_taken  db    0               ; 1 = the host has the newest message
+taken_seq dw    0               ; ... with this request (a retry gets it again)               ; 1 = the host has asked at least once
 LISTENT   equ   364             ; ticks (20 s): asked within this = listening
 ov_col    db    0
 scrsave   times 2000 dw 0       ; the 80x25 text screen under the window
@@ -618,6 +620,7 @@ int2f:
         rep     movsb
         mov     word [cs:out_len],0             ; an old reply is gone
         inc     byte [cs:in_id]
+        mov     byte [cs:in_taken],0
         pop     es
         pop     di
         pop     si
@@ -770,6 +773,7 @@ overlay:
         mov     word [out_len],0
         mov     word [ov_ansl],0
         inc     byte [in_id]
+        mov     byte [in_taken],0
         mov     byte [ov_wait],1
         mov     byte [ov_len],0
         call    ov_body
@@ -1850,6 +1854,13 @@ op_msgget:
         jb      .none
         cmp     al,[si]
         je      .none
+        mov     ax,[si-2]                       ; sequence number of this request
+        cmp     byte [in_taken],0               ; a message goes out only once
+        je      .take                           ; (a new host must not get an old
+        cmp     ax,[taken_seq]                  ; one again), except to a retry
+        jne     .none                           ; of the same request
+.take:  mov     byte [in_taken],1
+        mov     [taken_seq],ax
         mov     cl,[in_len]
         xor     ch,ch
         mov     al,cl

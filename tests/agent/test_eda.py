@@ -554,7 +554,7 @@ def main():
     out = m.out.decode("latin-1")
     print(out)
     check("install: stays resident (AH=31h)", m.resident is not None and code == 0)
-    check("install: resident size below 14 KB", m.resident is not None and m.resident * 16 < 14336)
+    check("install: resident size below 15 KB", m.resident is not None and m.resident * 16 < 15360)
     check("install: IP, port, name, INT from MTCP.CFG in the message",
           "192.168.1.50 UDP port 6510, name RETRO486, packet driver INT 60h" in out)
     check("install: INT 08h, 13h, 28h, 2Fh and the packet driver INT hooked",
@@ -957,6 +957,12 @@ def main():
           rep is not None and rep[3] == b"\x01\x22Hello Claude, set up my sound card")
     rep = fcall(13, b"\x01", 102)
     check("MSGGET with last id 1: nothing new (safe to repeat)", rep is not None and rep[3] == b"\x01\x00")
+    rep = fcall(13, b"\x00", 104)
+    check("MSGGET from a restarted host (last id 0): the old message is not given again",
+          rep is not None and rep[3] == b"\x01\x00")
+    rep = fcall(13, b"\x00", 101)
+    check("... but a retry of the request that took it gets it again",
+          rep is not None and rep[3] == b"\x01\x22Hello Claude, set up my sound card")
     m.call_far(seg, off, {UC_X86_REG_AX: 0xE702, UC_X86_REG_ES: 0x6000, UC_X86_REG_DI: 0x5000}, interrupt=True)
     check("INT 2Fh AL=2 before any answer: AL=0", m.r(UC_X86_REG_AX) & 0xFF == 0)
     answer = b"Sure!\nFirst I look at CONFIG.SYS." * 20

@@ -58,14 +58,17 @@ func init() {
 				"'AI is listening'. Returns 'No message yet' after the timeout; then simply call it again. " +
 				"If the user types only 'bye', 'stop' or 'vége', stop listening and say goodbye with dos_reply.",
 			Params: []Param{agentParam,
-				{Name: "timeout_s", Type: "integer", Description: "Seconds to wait (1-600, default 50)."}},
+				{Name: "timeout_s", Type: "integer", Description: "Seconds to wait (1-55, default 50). Longer waits are cut to 55: MCP clients give up on a call after about a minute."}},
 			Run: func(s *Selector, args map[string]any) (string, error) {
 				wait := 50
 				if v, ok := num(args, "timeout_s"); ok {
 					wait = v
 				}
-				if wait < 1 || wait > 600 {
-					return "", errors.New("timeout_s must be between 1 and 600")
+				if wait > 55 {
+					wait = 55 // clients stop waiting after about a minute, and a call that runs on blocks the next ones
+				}
+				if wait < 1 {
+					return "", errors.New("timeout_s must be between 1 and 55")
 				}
 				a, err := s.Get(str(args, "agent"))
 				if err != nil {
