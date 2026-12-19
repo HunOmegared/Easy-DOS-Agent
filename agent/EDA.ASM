@@ -51,6 +51,8 @@ rx_len    dw    0
 req_len   dw    0               ; length of the request payload
 old08     dd    0
 old2f     dd    0
+inst09    dd    0               ; INT 9 when the agent was loaded (BIOS, KEYB)
+ov_saved9 dd    0               ; INT 9 of the program under the chat window
 h_ip      dw    0
 h_arp     dw    0
 mymac     times 6 db 0
@@ -714,6 +716,7 @@ overlay:
         cld
         rep     movsw
         pop     ds
+        call    ov_kbd_own                      ; keys to the BIOS, not the program
         mov     byte [ov_len],0
         cmp     word [out_len],0                ; an answer came while closed
         je      .draw
@@ -779,7 +782,8 @@ overlay:
         call    ov_body
         call    ov_inline
         jmp     .loop
-.close: push    es                              ; put the screen back
+.close: call    ov_kbd_back
+        push    es                              ; put the screen back
         mov     es,[ov_seg]
         mov     di,[ov_off]
         mov     si,scrsave
@@ -846,6 +850,75 @@ ov_status:
         mov     dl,OVLEFT+30
         call    ov_str
 .same:  ret
+
+; While the window is open the keyboard interrupt goes to the handler that was
+; there when the agent was loaded (BIOS, with KEYB), so a program with its own
+; INT 9 handler (EDIT, QBasic) neither takes the keys nor reacts to them.
+ov_kbd_own:
+        push    es
+        xor     ax,ax
+        mov     es,ax
+        cli
+        mov     ax,[es:9*4]
+        mov     [ov_saved9],ax
+        mov     ax,[es:9*4+2]
+        mov     [ov_saved9+2],ax
+        mov     ax,[inst09]
+        mov     [es:9*4],ax
+        mov     ax,[inst09+2]
+        mov     [es:9*4+2],ax
+        sti
+        pop     es
+        ret
+
+; Give the program its handler back. It saw both Shift keys go down but not
+; come up, so send it the releases through the keyboard controller.
+ov_kbd_back:
+        push    es
+        xor     ax,ax
+        mov     es,ax
+        cli
+        mov     ax,[es:9*4]                     ; only if nobody hooked it since
+        cmp     ax,[inst09]
+        jne     .skip
+        mov     ax,[es:9*4+2]
+        cmp     ax,[inst09+2]
+        jne     .skip
+        mov     ax,[ov_saved9]
+        mov     [es:9*4],ax
+        mov     ax,[ov_saved9+2]
+        mov     [es:9*4+2],ax
+.skip:  sti
+        pop     es
+        mov     ax,[ov_saved9]                  ; was it another program's handler?
+        cmp     ax,[inst09]
+        jne     .rel
+        mov     ax,[ov_saved9+2]
+        cmp     ax,[inst09+2]
+        je      .ret
+.rel:   cmp     byte [has_kbc],0
+        je      .ret
+        mov     al,0AAh                         ; left Shift up
+        call    sq_add
+        mov     al,0B6h                         ; right Shift up
+        call    sq_add
+.ret:   ret
+
+sq_add:                                         ; AL: one scan code into the queue
+        push    bx
+        mov     bl,[sq_tail]
+        mov     bh,bl
+        inc     bh
+        and     bh,SQSIZE-1
+        cmp     bh,[sq_head]
+        je      .full
+        push    bx
+        xor     bh,bh
+        mov     [bx+sq],al
+        pop     bx
+        mov     [sq_tail],bh
+.full:  pop     bx
+        ret
 
 ; ov_take: show the answer that came (out_text), mark it read
 ov_take:
@@ -2316,6 +2389,10 @@ init:
         mov     cx,6
         call    pkt_call
 
+        mov     ax,3509h                        ; the keyboard handler now (BIOS,
+        int     21h                             ; KEYB): the chat window uses it
+        mov     [inst09],bx
+        mov     [inst09+2],es
         mov     ax,3508h                        ; hook INT 08h and 2Fh
         int     21h
         mov     [old08],bx

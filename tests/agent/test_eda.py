@@ -1246,10 +1246,23 @@ def test_overlay():
         uc.mem_write(0x41C, struct.pack("<H", tail))
 
     a = lin(PROG_SEG, sym["ov_getkey"])
+    bios9 = m.mem(0, 9 * 4, 4)
+    edit9 = struct.pack("<HH", 0x0010, 0x7000)          # a program with its own INT 9 (EDIT)
+    m.mu.mem_write(9 * 4, edit9)
+    script.insert(0, lambda: snaps.__setitem__("ivt9", m.mem(0, 9 * 4, 4)))
+    m.injected.clear()
     h = m.mu.hook_add(UC_HOOK_CODE, on_poll, begin=a, end=a)
     m.mu.mem_write(0x417, b"\x03")                    # both Shift keys down
     m.tick()
     m.mu.hook_del(h)
+    check("window open: keyboard interrupt goes to the BIOS/KEYB handler, not EDIT's",
+          snaps.get("ivt9") == bios9)
+    check("window closed: EDIT's keyboard handler is back", m.mem(0, 9 * 4, 4) == edit9)
+    for _ in range(3):
+        m.tick()
+    check("... and it gets both Shift releases (AAh, B6h) through the 8042",
+          bytes(m.injected)[-2:] == b"\xAA\xB6")
+    m.mu.mem_write(9 * 4, bios9)
     o = snaps.get("open", [""] * 25)
     check("both Shifts: window drawn with frame and title",
           "\u2554" in o[2] and "chat with the AI" in o[2] and "\u255a" in o[22])
