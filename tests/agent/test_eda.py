@@ -548,7 +548,8 @@ def parse_reply(frame):
 
 
 def main():
-    cfg = b"# mTCP\r\nPACKETINT 0x60\r\nipaddr 192.168.1.50\r\nNETMASK 255.255.255.0\r\nHOSTNAME retro486\r\n"
+    cfg = (b"# mTCP\r\nPACKETINT 0x60\r\nipaddr 192.168.1.50\r\nNETMASK 255.255.255.0\r\n"
+           b"HOSTNAME_ASSIGNED 86Box\r\nHOSTNAME retro486\r\n")
     m = Machine(cfg)
     code = m.run_com(PROG_SEG, b"")
     out = m.out.decode("latin-1")

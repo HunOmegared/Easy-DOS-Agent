@@ -9,6 +9,8 @@
 * Call-home mode (`EDA /HOST:a.b.c.d`) for agents behind NAT, e.g. 86Box
   SLiRP: ARP for the host, then a beacon once a second. Automatic with a
   10.0.2.x address (SLiRP, host 10.0.2.2); the own address is refused.
+* mTCP file: keywords must be whole words, so `HOSTNAME_ASSIGNED` (written by
+  the mTCP DHCP client) is not taken as `HOSTNAME` with the name `_ASSIGNED`.
 * The mTCP file is found through `MTCPCFG` (and `MTCP_CFG`), read up to 32000 bytes.
 * Packet driver calls keep DS and ES (`driver_info` returns DS:SI).
 * The packet driver is shared: mTCP programs (Easy Commander, FTP, ...) run

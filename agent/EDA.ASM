@@ -2611,6 +2611,24 @@ match:                                          ; DI = keyword (0-term); CF=0 an
         stc
         ret
 
+; cfgmatch: like match, but the keyword must be a whole word (followed by a
+; space or tab), so HOSTNAME_ASSIGNED (written by the mTCP DHCP client) is
+; not taken as HOSTNAME with the name "_ASSIGNED".
+cfgmatch:
+        push    si
+        call    match
+        jc      .no
+        cmp     byte [si],' '
+        je      .ok
+        cmp     byte [si],9
+        je      .ok
+.no:    pop     si
+        stc
+        ret
+.ok:    add     sp,2
+        clc
+        ret
+
 skip_sp:
         cmp     byte [si],' '
         je      .s
@@ -2782,7 +2800,7 @@ read_mtcp_cfg:
         cmp     byte [si],0
         je      .r
         mov     di,k_ipaddr
-        call    match
+        call    cfgmatch
         jc      .l2
         call    skip_sp
         cmp     byte [ip_set],0
@@ -2793,7 +2811,7 @@ read_mtcp_cfg:
         mov     byte [ip_set],1
         jmp     short .eol
 .l2:    mov     di,k_hostname
-        call    match
+        call    cfgmatch
         jc      .l3
         call    skip_sp
         cmp     byte [name_set],0
@@ -2802,7 +2820,7 @@ read_mtcp_cfg:
         mov     byte [name_set],1
         jmp     short .eol
 .l3:    mov     di,k_packetint
-        call    match
+        call    cfgmatch
         jc      .eol
         call    skip_sp
         cmp     byte [int_set],0
