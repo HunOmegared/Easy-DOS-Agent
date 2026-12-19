@@ -27,7 +27,8 @@
 * Chat window over programs with their own keyboard handler (EDIT, QBasic):
   while it is open, keys go to the handler that was there when the agent was
   loaded (BIOS, KEYB); afterwards the program gets its handler back and the
-  Shift releases. Load EDA after KEYB.
+  Shift releases. Load EDA after KEYB. The hardware cursor is hidden while
+  the window is open.
 * The chat window shows whether the AI is listening (it asked for messages in
   the last 20 s); INT 2Fh AX=E703h for programs, `CHAT.COM` warns. Messages
   up to 200 characters, the input line scrolls.

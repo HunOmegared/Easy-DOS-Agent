@@ -274,7 +274,9 @@ class Machine:
         return 0
 
     def on_out(self, uc, port, size, value, user):
-        if port == 0x64:
+        if port in (0x3B4, 0x3B5, 0x3D4, 0x3D5):
+            self.kbc_other.append((port, value))    # video (CRTC) writes, also recorded
+        elif port == 0x64:
             if value == 0xD2:
                 self.kbc_cmd = 0xD2
             elif value not in (0x0B, 0x0A):
@@ -1208,6 +1210,8 @@ def test_overlay():
     m.mu.mem_write(0x44A, b"\x50\x00")
     m.mu.mem_write(0x44E, b"\x00\x00")
     m.mu.mem_write(0x484, b"\x18")
+    m.mu.mem_write(0x460, b"\x07\x06")              # cursor lines 6-7
+    m.mu.mem_write(0x463, b"\xD4\x03")              # CRTC at 3D4h
     m.mu.mem_write(0x41A, b"\x1E\x00\x1E\x00")
     snaps = {}
 
@@ -1251,6 +1255,7 @@ def test_overlay():
     m.mu.mem_write(9 * 4, edit9)
     script.insert(0, lambda: snaps.__setitem__("ivt9", m.mem(0, 9 * 4, 4)))
     m.injected.clear()
+    m.kbc_other.clear()
     h = m.mu.hook_add(UC_HOOK_CODE, on_poll, begin=a, end=a)
     m.mu.mem_write(0x417, b"\x03")                    # both Shift keys down
     m.tick()
@@ -1258,6 +1263,9 @@ def test_overlay():
     check("window open: keyboard interrupt goes to the BIOS/KEYB handler, not EDIT's",
           snaps.get("ivt9") == bios9)
     check("window closed: EDIT's keyboard handler is back", m.mem(0, 9 * 4, 4) == edit9)
+    crtc = [v for p_, v in m.kbc_other if p_ in (0x3D4, 0x3D5)]
+    check("hardware cursor hidden while open (CRTC 0Ah=20h), back to line 6 after",
+          crtc[:2] == [0x0A, 0x20] and crtc[-2:] == [0x0A, 0x06])
     for _ in range(3):
         m.tick()
     check("... and it gets both Shift releases (AAh, B6h) through the 8042",

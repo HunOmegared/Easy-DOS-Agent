@@ -717,6 +717,8 @@ overlay:
         rep     movsw
         pop     ds
         call    ov_kbd_own                      ; keys to the BIOS, not the program
+        mov     ah,20h                          ; hide the hardware cursor (we draw
+        call    ov_cursor                       ; our own), the program's would show
         mov     byte [ov_len],0
         cmp     word [out_len],0                ; an answer came while closed
         je      .draw
@@ -782,7 +784,13 @@ overlay:
         call    ov_body
         call    ov_inline
         jmp     .loop
-.close: call    ov_kbd_back
+.close: push    ds                              ; the cursor as the BIOS has it
+        mov     ax,40h
+        mov     ds,ax
+        mov     ah,[61h]                        ; cursor start line
+        pop     ds
+        call    ov_cursor
+        call    ov_kbd_back
         push    es                              ; put the screen back
         mov     es,[ov_seg]
         mov     di,[ov_off]
@@ -850,6 +858,27 @@ ov_status:
         mov     dl,OVLEFT+30
         call    ov_str
 .same:  ret
+
+; ov_cursor: AH -> CRTC register 0Ah (cursor start; bit 5 = off), straight to
+; the 6845 at the port the BIOS uses (no BIOS video calls).
+ov_cursor:
+        push    ds
+        push    dx
+        push    ax
+        mov     dx,40h
+        mov     ds,dx
+        mov     dx,[63h]                        ; 3D4h or 3B4h
+        mov     al,0Ah
+        out     dx,al
+        inc     dx
+        pop     ax
+        push    ax
+        mov     al,ah
+        out     dx,al
+        pop     ax
+        pop     dx
+        pop     ds
+        ret
 
 ; While the window is open the keyboard interrupt goes to the handler that was
 ; there when the agent was loaded (BIOS, with KEYB), so a program with its own
