@@ -10,15 +10,22 @@ to people through the command line.
 It costs nothing: the network card already in the machine, a free packet
 driver, and the AI app you already use. No API key and no extra hardware.
 
-> Status: **0.1, early**. Screen reading, typing and files work; graphics
-> screens are planned (see [docs/DESIGN.md](docs/DESIGN.md)). Tested in
-> 86Box 6.0 (486, MS-DOS 6.22, NE2000, SLiRP networking with call-home mode)
-> with the command line and with Claude Desktop over MCP (screen reading,
-> typing through the keyboard controller including the menus of MS-DOS EDIT,
-> files, restart with automatic reconnect, and Easy Commander and mTCP PING
-> running next to the agent),
-> and on an emulated 8086 with automated tests. **Not yet tested on real
-> hardware.**
+> Status: **0.2**. Screen reading, typing, files, restart and chatting with
+> the AI from the DOS machine work; graphics screens are planned (see
+> [docs/DESIGN.md](docs/DESIGN.md)).
+>
+> **Tested on real hardware:** Amstrad Integra 486 (ECS UP8810 VIO board),
+> Realtek RTL8139 network card with its packet driver, MS-DOS 6.22, on a home
+> LAN with Claude Desktop over MCP: the chat window over Norton Commander and
+> MS-DOS EDIT, copying and unpacking a game from the PC and installing it,
+> changing CONFIG.SYS and AUTOEXEC.BAT on request.
+>
+> **Tested in 86Box 6.0** (486, MS-DOS 6.22, NE2000, SLiRP networking with
+> call-home mode): screen reading, typing through the keyboard controller
+> (including the menus of EDIT), files, restart with automatic reconnect,
+> Hungarian keyboard and code page 852, Easy Commander and mTCP PING running
+> next to the agent. Automated tests run the real `EDA.COM` on an emulated
+> 8086.
 
 ## DOS side
 
@@ -46,6 +53,11 @@ driver, and the AI app you already use. No API key and no extra hardware.
    automatically between 60h and 80h), `/HOST:a.b.c.d` (call-home mode, see
    below), `/KBD:BIOS` (never use the keyboard controller), `/U` to remove
    the agent from memory.
+
+   **Updating:** `EDA /U` removes the agent that is in memory, also when it
+   is another version (from 0.2 on), then `EDA` loads the new one. An early
+   test build from before 0.2 has to be removed once with its own `EDA.COM`.
+   If you use KEYB, load `EDA` after it.
 
 ### Sharing the packet driver
 

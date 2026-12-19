@@ -19,7 +19,7 @@
 
 MUXID     equ   0E7h            ; INT 2Fh multiplex id
 VER_MAJ   equ   0
-VER_MIN   equ   1
+VER_MIN   equ   2
 PROTO     equ   1               ; protocol version in every packet
 RXMAX     equ   1518
 MAXPEEK   equ   1400            ; largest PEEK in one reply
@@ -140,7 +140,7 @@ ov_stat   db    0FFh            ; status shown in the frame (0FFh = not drawn)
 heard_at  dw    0               ; BIOS tick of the last MSGGET from the host
 heard_yes db    0
 in_taken  db    0               ; 1 = the host has the newest message
-taken_seq dw    0               ; ... with this request (a retry gets it again)               ; 1 = the host has asked at least once
+taken_seq dw    0               ; ... with this request (a retry gets it again)
 LISTENT   equ   364             ; ticks (20 s): asked within this = listening
 ov_col    db    0
 scrsave   times 2000 dw 0       ; the 80x25 text screen under the window
@@ -592,6 +592,8 @@ int2f:
         je      .get
         cmp     al,3
         je      .lis
+        cmp     al,0FEh
+        je      .det
         or      al,al
         jnz     .chain
         mov     al,0FFh
@@ -601,6 +603,8 @@ int2f:
         pop     es
         iret
 .chain: jmp     far [cs:old2f]
+.det:   call    detach                          ; AL=FEh: take yourself out
+        iret
 .lis:   call    listening                       ; AL=3: is the AI listening?
         mov     al,0
         jnc     .l0
@@ -800,6 +804,109 @@ overlay:
         rep     movsw
         pop     es
         mov     byte [ov_open],0
+        ret
+
+; ----------------------------------------------------------------------------
+;  detach (INT 2Fh AX=E7FEh): the resident agent takes itself out, so EDA /U
+;  of any later version can remove any version that has this call, whatever
+;  its memory layout. STABLE INTERFACE - keep it as it is in every version.
+;  Out: AL=0 done, ES = the agent's segment (PSP) for the caller to free
+;       (INT 21h AH=49h); AL=1 another program hooked one of the agent's
+;       interrupts after it; AL=2 a network program still uses the shared
+;       packet driver; AL=3 busy (chat window open or a request running).
+;  Called from a program (EDA /U), so DOS is not busy; DOS is not called here.
+; ----------------------------------------------------------------------------
+detach:
+        push    ds
+        push    si
+        push    di
+        push    bx
+        push    cx
+        push    dx
+        push    cs
+        pop     ds
+        mov     al,3
+        cmp     byte [busy],0
+        jne     .out
+        cmp     byte [ov_open],0
+        jne     .out
+        mov     al,2
+        cmp     word [cl_ip+2],0
+        jne     .out
+        cmp     word [cl_arp+2],0
+        jne     .out
+        cmp     word [cl_all+2],0
+        jne     .out
+        xor     bx,bx                           ; still on top of every chain?
+        mov     es,bx
+        mov     al,1
+        mov     bx,8*4
+        call    .mine
+        jne     .out
+        mov     bx,13h*4
+        call    .mine
+        jne     .out
+        mov     bx,28h*4
+        call    .mine
+        jne     .out
+        mov     bx,2Fh*4
+        call    .mine
+        jne     .out
+        mov     bl,[pktvec]
+        xor     bh,bh
+        shl     bx,1
+        shl     bx,1
+        call    .mine
+        jne     .out
+        mov     byte [ready],0                  ; no more frames
+        mov     bx,[h_ip]                       ; give the driver back
+        mov     ah,3                            ; release_type
+        call    pkt_call
+        mov     bx,[h_arp]
+        mov     ah,3
+        call    pkt_call
+        xor     ax,ax
+        mov     es,ax
+        cli
+        mov     si,old08
+        mov     di,8*4
+        call    .back
+        mov     si,old13
+        mov     di,13h*4
+        call    .back
+        mov     si,old28
+        mov     di,28h*4
+        call    .back
+        mov     si,old2f
+        mov     di,2Fh*4
+        call    .back
+        mov     si,pkt_real
+        mov     bl,[pktvec]
+        xor     bh,bh
+        shl     bx,1
+        shl     bx,1
+        mov     di,bx
+        call    .back
+        sti
+        push    cs
+        pop     es                              ; the segment to free
+        xor     al,al
+.out:   pop     dx
+        pop     cx
+        pop     bx
+        pop     di
+        pop     si
+        pop     ds
+        ret
+.mine:  push    ax                              ; ES:BX vector, ZF=1 if it is ours
+        mov     ax,cs
+        cmp     [es:bx+2],ax
+        pop     ax
+        ret
+.back:  mov     ax,[si]                         ; DS:SI old vector -> ES:DI
+        mov     [es:di],ax
+        mov     ax,[si+2]
+        mov     [es:di+2],ax
         ret
 
 ; heard: the host asked for messages now. listening: CF=1 if it did lately.
@@ -2293,13 +2400,36 @@ init:
         jne     .notinst
         cmp     bx,'DA'
         jne     .notinst
-        cmp     cx,LAYOUT                       ; the same build?
-        jne     .other
         cmp     byte [opt_u],0
-        jne     uninstall
+        jne     .remove
         mov     dx,msg_already
         jmp     fail
-.other: mov     dx,msg_otherver
+.remove:
+        push    cx
+        mov     ax,MUXID*256+0FEh               ; ask it to take itself out
+        int     2Fh                             ; (any version that knows it)
+        pop     cx
+        cmp     al,0FEh                         ; not known: an early build
+        je      .early
+        or      al,al
+        jz      .freed
+        mov     dx,msg_cant
+        cmp     al,1
+        je      .f
+        mov     dx,msg_busy
+        cmp     al,2
+        je      .f
+        mov     dx,msg_wait
+.f:     jmp     fail
+.freed: mov     ah,49h                          ; ES = its memory
+        int     21h
+        mov     dx,msg_removed
+        call    print
+        mov     ax,4C00h
+        int     21h
+.early: cmp     cx,LAYOUT                       ; the same build: remove it
+        je      uninstall                       ; the old way
+        mov     dx,msg_otherver
         jmp     fail
 .notinst:
         cmp     byte [opt_u],0
@@ -3137,7 +3267,7 @@ k_ipaddr  db    'IPADDR',0
 k_hostname db   'HOSTNAME',0
 k_packetint db  'PACKETINT',0
 
-msg_banner  db  'Easy DOS Agent 0.1  (C) 2026 Daniel Szentmiklosi, GPLv3',13,10,'$'
+msg_banner  db  'Easy DOS Agent 0.2  (C) 2026 Daniel Szentmiklosi, GPLv3',13,10,'$'
 msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/HOST:a.b.c.d] [/KBD:BIOS] [/U]',13,10
             db  '  Without /IP the address, name and packet driver INT are read',13,10
             db  '  from the mTCP configuration file (MTCPCFG), e.g. after DHCP.',13,10
@@ -3147,8 +3277,9 @@ msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/HOS
             db  '  /U removes the agent from memory.',13,10,'$'
 msg_already db  'The agent is already installed. Use EDA /U to remove it.',13,10,'$'
 msg_notinst db  'The agent is not installed.',13,10,'$'
-msg_otherver db 'Another version of the agent is in memory. Remove it with the EDA.COM it',13,10
-            db  'was loaded from (EDA /U), then load this one.',13,10,'$'
+msg_otherver db 'An early test version of the agent is in memory. Remove it once with the',13,10
+            db  'EDA.COM it was loaded from (EDA /U); later versions remove each other.',13,10,'$'
+msg_wait    db  'The agent is busy (chat window open?). Close it and try again.',13,10,'$'
 msg_noip    db  'No IP address. Give /IP:a.b.c.d or set MTCPCFG (run DHCP first).',13,10,'$'
 msg_nodrv   db  'No packet driver found (INT 60h-80h). Load the card',27h,'s packet driver first.',13,10,'$'
 msg_notether db 'The packet driver is not an Ethernet driver.',13,10,'$'

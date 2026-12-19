@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.1 (not released yet)
+## 0.2 (2026-12-20)
+
+First version for others to try. 0.1 was the internal development version;
+this list covers everything up to 0.2.
+
+* Tested on real hardware: Amstrad Integra 486, RTL8139, MS-DOS 6.22, home LAN.
+* `EDA /U` removes any version from 0.2 on through a stable INT 2Fh call
+  (AX=E7FEh, the agent detaches itself), so updating no longer needs the old
+  `EDA.COM`.
+* Backups of changed DOS files go into a folder named after the machine's
+  current name (it was kept from the first contact).
+
 
 * `EDA.COM`: TSR for DOS (8086 and up, about 13 KB resident). Own ARP / IPv4 /
   UDP on top of the packet driver; configuration from the mTCP file

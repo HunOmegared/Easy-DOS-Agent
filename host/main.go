@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const hostVersion = "0.1"
+const hostVersion = "0.2"
 
 const usageText = `Easy DOS Agent host %s - use a DOS machine running EDA.COM
 

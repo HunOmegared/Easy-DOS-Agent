@@ -307,7 +307,7 @@ class Machine:
                 self.w(UC_X86_REG_AX, 0xADFF)
             if ax == 0x4A10:
                 self.smartdrv_commit = self.r(UC_X86_REG_BX) == 1
-            if ah == 0xE7 and al == 0 and self.installed_seg is not None:
+            if ah == 0xE7 and al in (0, 0xFE) and self.installed_seg is not None:
                 # run the resident copy's own INT 2Fh handler, as DOS would
                 seg, off = self.vectors[0x2F]
                 if seg == self.installed_seg:
@@ -317,6 +317,8 @@ class Machine:
                     self.push(self.r(UC_X86_REG_IP))
                     self.w(UC_X86_REG_CS, seg)
                     self.w(UC_X86_REG_IP, off)
+                elif al == 0xFE:                    # an early build does not know "detach"
+                    pass
                 else:                               # an older build answers without CX
                     self.w(UC_X86_REG_AX, (ax & 0xFF00) | 0xFF)
                     self.w(UC_X86_REG_BX, 0x4144)
@@ -433,12 +435,12 @@ class Machine:
             raise RuntimeError("unexpected packet driver call AH=%02X" % ah)
 
     # --- running code -----------------------------------------------------------
-    def run_com(self, seg, cmdline):
+    def run_com(self, seg, cmdline, com=None):
         mu = self.mu
         mu.mem_write(lin(seg, 0), b"\xCD\x20" + b"\x00" * 0xFE)
         mu.mem_write(lin(seg, 0x2C), struct.pack("<H", ENV_SEG))
         mu.mem_write(lin(seg, 0x80), bytes([len(cmdline)]) + cmdline + b"\r")
-        mu.mem_write(lin(seg, 0x100), open(COM, "rb").read())
+        mu.mem_write(lin(seg, 0x100), open(com or COM, "rb").read())
         for reg in (UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS):
             self.w(reg, seg)
         self.w(UC_X86_REG_SP, 0xFFFE)
@@ -596,7 +598,7 @@ def main():
     ok = rep is not None and rep[0] == 0x81 and rep[1] == 7 and rep[2] == 0
     if ok:
         d = rep[3]
-        ok = d[0] == 1 and d[1] == 0 and d[2] == 1 and d[3] == 6 and d[4] == 22 and d[12:13] == b"\x08" \
+        ok = d[0] == 1 and d[1] == 0 and d[2] == 2 and d[3] == 6 and d[4] == 22 and d[12:13] == b"\x08" \
             and d[13:21] == b"RETRO486"
     check("HELLO: reply with version, DOS 6.22 and name", ok)
 
@@ -1032,9 +1034,13 @@ def main():
     m.freed.clear()
     code = m.run_com(0x2000, b" /u")
     check("/U: exits with 0", code == 0 and "removed" in m.out.decode("latin-1"))
-    check("/U: INT 08h, 13h, 28h, 2Fh and the packet driver INT restored",
-          m.vectors[0x08] == IRET08 and m.vectors[0x2F] == IRET2F and m.vectors[0x60] == PKTDRV
-          and m.vectors[0x13] == (BIOS_SEG, 0x213) and m.vectors[0x28] == (BIOS_SEG, 0x228))
+    def ivt(v):
+        off, seg = struct.unpack("<HH", m.mem(0, v * 4, 4))
+        return (seg, off)
+    check("/U: INT 08h, 13h, 28h, 2Fh and the packet driver INT restored (by the resident itself)",
+          ivt(0x08) == IRET08 and ivt(0x2F) == IRET2F and ivt(0x60) == PKTDRV
+          and ivt(0x13) == (BIOS_SEG, 0x213) and ivt(0x28) == (BIOS_SEG, 0x228))
+    check("/U: done through the stable detach call (no fixed offsets)", "early" not in m.out.decode("latin-1"))
     check("/U: both handles released", sorted(m.released) == sorted([h_ip, h_arp]))
     check("/U: resident memory freed", PROG_SEG in m.freed)
 
@@ -1143,10 +1149,10 @@ def main():
     ob = Machine(None)
     ob.installed_seg = 0x3000                      # pretend an old build lives there
     code = ob.run_com(PROG_SEG, b" /u")
-    check("/U with another build in memory: refused with a clear message",
-          code == 1 and "Another version" in ob.out.decode("latin-1") and not ob.released and not ob.freed)
+    check("/U with an early build (no detach call) in memory: refused, says how",
+          code == 1 and "early test version" in ob.out.decode("latin-1") and not ob.released and not ob.freed)
     code = ob.run_com(PROG_SEG, b" /ip:10.0.0.9")
-    check("install with another build in memory: refused", code == 1 and "Another version" in ob.out.decode("latin-1"))
+    check("install with another build in memory: refused", code == 1 and "already installed" in ob.out.decode("latin-1"))
     xt = Machine(None, model=0xFE)
     xt.run_com(PROG_SEG, b" /ip:10.0.0.9")
     hx = [k for k, v in xt.handles.items() if v[0] == b"\x08\x00"][0]
@@ -1161,6 +1167,7 @@ def main():
     check("bad option: usage shown", code == 1 and "Usage" in m5.out.decode("latin-1"))
 
     test_overlay()
+    test_cross_build_remove()
 
     print("\n%d failure(s)" % failures)
     return failures
@@ -1181,6 +1188,27 @@ def symbols():
         if len(p) == 3 and all(c in "0123456789ABCDEFabcdef" for c in p[0]):
             sym[p[2]] = int(p[1], 16)
     return sym
+
+
+def test_cross_build_remove():
+    """EDA /U removes a resident build with a different memory layout (detach call)."""
+    import subprocess, tempfile
+    src = open(os.path.join(HERE, "..", "..", "agent", "EDA.ASM")).read()
+    assert "sig       db    'EDA1'" in src
+    src = src.replace("sig       db    'EDA1'", "sig       db    'EDA1'\npadtest   times 7 db 0", 1)
+    d = tempfile.mkdtemp()
+    open(os.path.join(d, "o.asm"), "w").write(src)
+    other = os.path.join(d, "other.com")
+    subprocess.run(["nasm", "-f", "bin", os.path.join(d, "o.asm"), "-o", other], check=True)
+    m = Machine(b"PACKETINT 0x60\r\nipaddr 192.168.1.50\r\nHOSTNAME x\r\n")
+    code = m.run_com(PROG_SEG, b"", com=other)
+    m.installed_seg = PROG_SEG
+    m.freed.clear()
+    code2 = m.run_com(0x2000, b" /u")
+    off, seg = struct.unpack("<HH", m.mem(0, 8 * 4, 4))
+    check("EDA /U removes a build with another memory layout (stable detach call)",
+          code == 0 and code2 == 0 and "removed" in m.out.decode("latin-1")
+          and (seg, off) == IRET08 and PROG_SEG in m.freed)
 
 
 def test_overlay():

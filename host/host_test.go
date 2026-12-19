@@ -34,6 +34,7 @@ type fakeAgent struct {
 	answer  string
 	cp      uint16 // code page reported in HELLO (0: old agent, not reported)
 	keyb    bool   // a keyboard driver is loaded
+	name    string // name in HELLO ("" = FAKE)
 }
 
 func newFakeAgent(t *testing.T) *fakeAgent {
@@ -125,7 +126,11 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 			flags |= flagKeyb
 		}
 		d := []byte{1, 0, 1, 6, 22, flags, 0, 0, 0, 0, 0, 0}
-		d = append(append(d, 4), "FAKE"...)
+		name := f.name
+		if name == "" {
+			name = "FAKE"
+		}
+		d = append(append(d, byte(len(name))), name...)
 		if f.cp != 0 {
 			d = binary.LittleEndian.AppendUint16(d, f.cp)
 		}
@@ -641,6 +646,13 @@ func TestFileTools(t *testing.T) {
 	saved := out[strings.Index(out, "saved on the PC: ")+len("saved on the PC: "):]
 	if old, err := os.ReadFile(saved); err != nil || string(old) != "FILES=20\r\n" {
 		t.Fatalf("backup %s: %q %v", saved, old, err)
+	}
+	f.mu.Lock()
+	f.name = "RENAMED" // EDA reloaded with another name: backups follow it
+	f.mu.Unlock()
+	out = run("dos_write_file", map[string]any{"path": `C:\CONFIG.SYS`, "content": "FILES=30\n"})
+	if !strings.Contains(out, string(filepath.Separator)+"RENAMED"+string(filepath.Separator)) {
+		t.Fatalf("backup folder does not follow the new name: %s", out)
 	}
 	out = run("dos_write_file", map[string]any{"path": `C:\NEW.TXT`, "content": ""})
 	if strings.Contains(out, "saved") || f.files[`C:\NEW.TXT`] == nil {

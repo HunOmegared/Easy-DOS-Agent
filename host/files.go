@@ -279,6 +279,9 @@ func (a *Agent) backup(path string) (string, error) {
 		return "", fmt.Errorf("could not back up %s first: read %d of %d bytes", path, len(data), size)
 	}
 	name := a.name
+	if h, err := a.Hello(); err == nil && h.Name != "" {
+		name, a.name = h.Name, h.Name // the machine may have been renamed since we first asked
+	}
 	if name == "" {
 		name = a.Addr.IP.String()
 	}

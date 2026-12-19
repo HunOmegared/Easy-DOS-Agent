@@ -159,6 +159,16 @@ AX=E701h, DS:SI text, CX length) and polls for the answer (AX=E702h, ES:DI
 buffer of 1000 bytes; AL=1 and CX=length when one came). The chat window
 (both Shift keys) uses the same mailbox.
 
+## INT 2Fh interface on the DOS machine (multiplex number E7h)
+
+| AX | What |
+| --- | --- |
+| E700h | Installation check: AL=FFh, BX='DA', ES=agent segment, CX=build layout |
+| E701h | Put a chat message: DS:SI text, CX length (at most 200) |
+| E702h | Get the AI's answer: ES:DI buffer of 1000 bytes; AL=1 and CX=length when one came, else AL=0 |
+| E703h | Is the AI listening (asked for messages in the last 20 s)? AL=1 yes, AL=0 no |
+| E7FEh | **Detach** (stable in every version from 0.2 on): the agent restores its interrupt vectors and releases its packet driver handles itself. AL=0 done and ES=its segment (free it with INT 21h AH=49h); AL=1 another program hooked one of its interrupts after it; AL=2 a network program still uses the shared driver; AL=3 busy (chat window open). `EDA /U` uses it, so any later version removes any earlier one regardless of memory layout. A build that does not know the call leaves AL=FEh. |
+
 Every MSGGET marks the AI as listening: for 20 seconds afterwards the chat
 window shows "AI is listening", and INT 2Fh AX=E703h returns AL=1 (else AL=0;
 older agents leave AL=3). `CHAT.COM` uses it to warn when nobody listens.
