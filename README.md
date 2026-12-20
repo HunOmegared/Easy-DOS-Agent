@@ -169,8 +169,11 @@ code page (so accented letters work) and only special keys as scan codes.
 ### With an AI app (MCP)
 
 `edahost mcp` is an MCP server on stdin/stdout. Most MCP clients take a
-configuration like this one (Claude Desktop: *Settings > Developer > Edit
-Config*, file `claude_desktop_config.json`):
+configuration like this one. Claude Desktop on Windows keeps it in
+`%APPDATA%\Claude\claude_desktop_config.json` (open it with
+`notepad %APPDATA%\Claude\claude_desktop_config.json` from *Win+R*). In the
+app it is under *Settings > Developer > Edit Config* of the desktop app's own
+settings window, opened from the app menu, not the account settings:
 
 ```json
 {

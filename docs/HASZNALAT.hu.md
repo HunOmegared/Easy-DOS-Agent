@@ -100,8 +100,15 @@ vedd fel kivételnek. A program forráskódja nyilvános ebben a repóban.
 
 ### 3. A Claude Desktopban
 
-1. Nyisd meg: **Settings > Developer > Edit Config**. Ez megnyitja a
-   `claude_desktop_config.json` fájlt.
+1. Nyisd meg a `claude_desktop_config.json` fájlt. A legegyszerűbb: nyomd
+   meg a **Windows + R** billentyűket, írd be, hogy
+   `notepad %APPDATA%\Claude\claude_desktop_config.json`, és nyomj Entert.
+   (Ha a Jegyzettömb azt kérdezi, létrehozza-e a fájlt, mondj igent.)
+
+   Ugyanez a programon belül is elérhető, de **nem** a fiókod beállításai
+   között: a Claude Desktop saját beállításablakát a program menüjéből kell
+   megnyitni („Settings…”), ott a **Developer** fülön van az **Edit Config**
+   gomb.
 2. Írd bele ezt (ha már van benne más is, az `"easy-dos-agent"` részt tedd a
    többi mellé az `mcpServers` alá):
 
