@@ -4,7 +4,7 @@
 
 Lets an **AI agent** (or you, or a script) use a real **MS-DOS PC** over the
 network: read its screen and type on its keyboard, while any text-mode program
-runs. A tiny TSR on the DOS side (`EDA.COM`, about 13 KB, runs on an 8088)
+runs. A tiny TSR on the DOS side (`EDA.COM`, about 15 KB in memory, runs on an 8088)
 talks to the network card's packet driver directly; a small **host program** on
 a modern PC (`edahost`) offers the DOS machine to AI apps through **MCP**, and
 to people through the command line.
@@ -22,12 +22,21 @@ driver, and the AI app you already use. No API key and no extra hardware.
 > MS-DOS EDIT, copying and unpacking a game from the PC and installing it,
 > changing CONFIG.SYS and AUTOEXEC.BAT on request.
 >
+> Also tried there: screenshots while games run, Pirates! Gold (SVGA
+> 640x480, X32 DOS extender) and Aladdin (mode 13h, EMS).
+>
 > **Tested in 86Box 6.0** (486, MS-DOS 6.22, NE2000, SLiRP networking with
 > call-home mode): screen reading, typing through the keyboard controller
 > (including the menus of EDIT), files, restart with automatic reconnect,
 > Hungarian keyboard and code page 852, Easy Commander and mTCP PING running
 > next to the agent. Automated tests run the real `EDA.COM` on an emulated
 > 8086.
+
+<p align="center">
+  <img src="docs/images/pirates-gold-title.png" width="400" alt="Pirates! Gold title screen, taken by dos_screenshot">
+  <img src="docs/images/aladdin-game.png" width="400" alt="Aladdin in play, taken by dos_screenshot">
+  <br><sub>Taken with <code>dos_screenshot</code> on the Amstrad Integra while the games ran.</sub>
+</p>
 
 ## What you need
 
@@ -271,6 +280,13 @@ private networks.
 * **The chat window does not open:** text mode 80x25 only; some games and
   demos take the keyboard completely. The bottom line of the window says
   whether the AI is listening; if not, ask it on the PC.
+* **No answer for a few seconds right after starting a game:** games with a
+  DOS extender (DOS4GW, X32, ...) switch to protected mode at the start; the
+  agent keeps quiet for 10 seconds then, on purpose. Ask again.
+* **The machine hangs when a game starts:** update both `EDA.COM` and
+  `edahost` to 0.3 or newer. If it still happens, please open an issue with
+  the game, the network card and its packet driver; `dos_debug_vga` helps to
+  narrow it down.
 * **`EDA /U` says an early test version is in memory:** remove it once with
   the `EDA.COM` it was loaded from.
 

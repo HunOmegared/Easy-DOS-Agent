@@ -14,7 +14,7 @@ Ez az útmutató a 0.3-as verzióhoz készült.
 
 ## Hogyan működik?
 
-- A DOS-os gépen egy kis rezidens program fut (**`EDA.COM`**, kb. 13 KB). Ez
+- A DOS-os gépen egy kis rezidens program fut (**`EDA.COM`**, kb. 15 KB a memóriában). Ez
   közvetlenül a hálózati kártya packet driverén keresztül kommunikál.
 - A modern PC-n egy kis program fut (**`edahost.exe`**). Ez kapcsolja össze a
   DOS-os gépet az AI-programmal (MCP-n keresztül), és parancssorból is
@@ -147,6 +147,15 @@ Egyszerűen írd le, mit szeretnél, például:
 - *„Futtasd le a MEM /C parancsot, és mondd meg, mennyi a szabad memória.”*
 - *„Csinálj képet a képernyőről.”* (grafikus módban is: játékok, telepítők)
 
+A képek a PC-n is megmaradnak: `%AppData%\EasyDOSAgent\screenshots\<gépnév>\`.
+Az Amstrad Integrán így készült kép a futó Pirates! Goldról (SVGA 640×480)
+és az Aladdinról (13h-s mód):
+
+<p align="center">
+  <img src="images/pirates-gold-title.png" width="400" alt="Pirates! Gold címkép">
+  <img src="images/aladdin-game.png" width="400" alt="Aladdin játék közben">
+</p>
+
 Mielőtt az AI módosít vagy töröl egy fájlt a DOS-os gépen, az `edahost`
 **elmenti a régi változatot a PC-re**, ide:
 `%AppData%\EasyDOSAgent\backups\<gépnév>\<dátum_idő>\`.
@@ -246,6 +255,12 @@ A 86Box SLiRP hálózatában a DOS-os gép egy virtuális router mögött van
 - **A víruskereső megállítja az `edahost.exe`-t:** vedd fel kivételnek.
 - **Nem nyílik meg a chatablak:** csak 80×25-ös szöveges módban működik, és
   néhány játék vagy demó teljesen elveszi a billentyűzetet.
+- **Egy játék indulása után pár másodpercig nem válaszol a gép:** a DOS
+  extenderes játékok (DOS4GW, X32 stb.) induláskor védett módba kapcsolnak,
+  ilyenkor az EDA szándékosan 10 másodpercig csendben marad. Kérd újra.
+- **Lefagy a gép egy játék indításakor:** frissítsd az `EDA.COM`-ot és az
+  `edahost`-ot is legalább 0.3-ra. Ha így is előfordul, jelezd az Issues
+  oldalon (melyik játék, milyen hálózati kártya és packet driver).
 - **Az `EDA /U` régi tesztváltozatot jelez:** egyszer távolítsd el azzal az
   `EDA.COM`-mal, amivel betöltötted.
 

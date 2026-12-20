@@ -5,33 +5,38 @@
 * **Pictures of graphics screens:** `dos_screenshot` / `edahost shot` (new
   agent operation VGA: registers, palette, display memory plane by plane).
   16-colour modes (0Dh, 0Eh, 10h, 12h), 256 colours (13h), unchained "mode X",
-  CGA modes 4-6. The picture also goes to
+  CGA modes 4-6, and SVGA 256-colour screens larger than 64 KB (e.g. 640x480,
+  mode 5Fh on Cirrus and Paradise cards, read bank by bank through GC 9; the
+  program's bank is put back). The picture also goes to
   `%AppData%\EasyDOSAgent\screenshots\<machine>\`. Needs EDA.COM 0.3.
-* **386 packet drivers:** on a 386 or newer the agent keeps all 32-bit
-  registers and FS/GS around the driver's send function. Realtek's RTSPKT
-  (RTL8139) changed them; when the timer interrupt came while the DOS extender
-  of Pirates! Gold was in real mode (loading from disk during the intro), the
-  extender crashed.
-* **Games with DOS extenders:** sending replies while an extender started
-  crashed Pirates! Gold (X32) on the real Integra, and so did taking requests
-  with interrupts enabled. Now requests run with interrupts off (on only for
-  the chat window and for typing scan codes), and when a program asks for
-  protected mode (VCPI INT 67h DE01h, DPMI INT 2Fh 1687h) the agent keeps
-  quiet for 10 seconds. Found step by step with `dos_debug_vga` (also sends
-  junk broadcasts to test the network driver alone).
-* SVGA 256-colour screens larger than 64 KB (e.g. 640x480, mode 5Fh on Cirrus
-  and Paradise cards): read bank by bank through GC 9, the program's bank is
-  put back. First tried on Pirates! Gold on the Amstrad Integra (Cirrus 5430).
+  Tried on the real Integra (Cirrus 5430) with Pirates! Gold (SVGA 640x480)
+  and Aladdin (mode 13h).
 * **`dos_run` / `edahost run`:** types a command at the prompt, waits for the
   prompt to come back and returns what the command printed; with
   `capture_to_file` the output is redirected to a file and read back.
-
+* **Games with DOS extenders:** Pirates! Gold (X32 extender) crashed on the
+  real Integra when the agent answered while the game started. Three
+  changes, found step by step:
+  * On a 386 or newer the agent keeps all 32-bit registers and FS/GS around
+    the packet driver's send function. Realtek's RTSPKT (RTL8139) changed
+    them; when the timer interrupt came while the extender was in real mode
+    (loading from disk during the intro), the extender crashed. This was the
+    main cause: with it, 200 requests during the intro were all answered.
+  * Requests run with interrupts off (on only for the chat window and for
+    typing scan codes), and all interrupts are masked at the PIC while a
+    frame is sent.
+  * When a program asks for protected mode (VCPI INT 67h DE01h, DPMI INT 2Fh
+    1687h), the agent keeps quiet for 10 seconds while the extender starts.
+    Requests in that time get no answer; the host says so.
 * Host: `dos_type` (and `edahost type`) now types text through the BIOS
   keyboard buffer and only special keys ({F10}, {UP}, {ALT+F}...) through
   the keyboard controller. Text in the BIOS buffer arrives exactly as given
   (in the machine's code page, whatever the layout) and does not mix with
   keys a person presses at the same time, which happened on the real
   Integra. `method: keyboard` still sends everything as scan codes.
+* Host: `dos_screenshot` has `pause_ms` for slower, gentler reading.
+  `dos_debug_vga` is a diagnostic tool for troubleshooting (VGA state, single
+  reads, junk broadcasts to test the network driver alone).
 
 ## 0.2 (2026-12-20)
 
