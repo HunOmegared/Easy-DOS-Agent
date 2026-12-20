@@ -98,6 +98,9 @@ func (a *Agent) vgaRead(plane, bank byte, off, n int) ([]byte, error) {
 		out = append(out, r.data[4:4+c]...)
 		off += c
 		n -= c
+		if a.vgaPause > 0 && n > 0 {
+			time.Sleep(a.vgaPause)
+		}
 	}
 	return out, nil
 }
@@ -355,7 +358,9 @@ func init() {
 			"modes) and returns it as an image; a copy is saved on the PC. For text screens use dos_screen. Reading " +
 			"the palette can disturb a palette fade that runs at that moment for a frame.",
 		Params: []Param{agentParam,
-			{Name: "scale", Type: "integer", Description: "Enlarge 1-4 times (default: 2 for 320-pixel modes, else 1)."}},
+			{Name: "scale", Type: "integer", Description: "Enlarge 1-4 times (default: 2 for 320-pixel modes, else 1)."},
+			{Name: "pause_ms", Type: "integer", Description: "Pause between the requests (0-200 ms, default 0); " +
+				"slower but gentler on the DOS machine."}},
 		Image: func(s *Selector, args map[string]any) ([]byte, string, error) {
 			scale := 0
 			if v, ok := num(args, "scale"); ok {
@@ -364,10 +369,19 @@ func init() {
 				}
 				scale = v
 			}
+			pause := 0
+			if v, ok := num(args, "pause_ms"); ok {
+				if v < 0 || v > 200 {
+					return nil, "", errors.New("pause_ms must be between 0 and 200")
+				}
+				pause = v
+			}
 			a, err := s.Get(str(args, "agent"))
 			if err != nil {
 				return nil, "", err
 			}
+			a.vgaPause = time.Duration(pause) * time.Millisecond
+			defer func() { a.vgaPause = 0 }()
 			return a.takeScreenshot(scale)
 		},
 	})

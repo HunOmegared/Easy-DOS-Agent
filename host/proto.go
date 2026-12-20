@@ -152,7 +152,8 @@ type Agent struct {
 	flagsSet bool
 	name     string
 	cp       *CodePage
-	lastMsg  byte // number of the last CHAT message seen
+	lastMsg  byte          // number of the last CHAT message seen
+	vgaPause time.Duration // pause between VGA reads (gentler screenshots)
 }
 
 // Flags returns the HELLO flags (asked once).
