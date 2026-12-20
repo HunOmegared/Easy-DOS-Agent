@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,6 +29,8 @@ Commands:
   screen                   print the text screen
   run "command"            run a DOS command at the prompt, print its output
   shot [file.png]          save a picture of a graphics screen
+  mouse ACTION [args]      mouse: state, move X Y, move_by DX DY, click [X Y] [right|middle],
+                           double_click [X Y], down [button], up, drag X Y
   type "text{ENTER}"       type: text through the BIOS buffer, special keys through the controller
   typekbd "text"           type everything as scan codes through the keyboard controller
   typebios "text"          type through the BIOS keyboard buffer only
@@ -99,6 +102,30 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		toolArgs["text"] = strings.Join(args[1:], " ")
 		toolArgs["wait_ms"] = 0
 		toolArgs["method"] = map[string]string{"type": "auto", "typebios": "bios", "typekbd": "keyboard"}[args[0]]
+	case "mouse":
+		if len(args) < 2 {
+			fmt.Fprintln(stderr, "usage: edahost mouse state | move X Y | move_by DX DY | click [X Y] [right|middle] | drag X Y")
+			return 2
+		}
+		name = "dos_mouse"
+		toolArgs["action"] = args[1]
+		var nums []float64
+		for _, w := range args[2:] {
+			if v, err := strconv.Atoi(w); err == nil {
+				nums = append(nums, float64(v))
+			} else {
+				toolArgs["button"] = w
+			}
+		}
+		keys := []string{"x", "y"}
+		if args[1] == "move_by" {
+			keys = []string{"dx", "dy"}
+		}
+		for i, v := range nums {
+			if i < 2 {
+				toolArgs[keys[i]] = v
+			}
+		}
 	case "peek":
 		if len(args) < 2 {
 			fmt.Fprintln(stderr, "usage: edahost peek SEG:OFF [length]")

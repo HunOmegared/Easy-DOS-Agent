@@ -41,6 +41,47 @@ type fakeAgent struct {
 	vga     []byte    // VGA 0 reply (state); nil: old agent
 	planes  [4][]byte // display memory planes (64 KB each)
 	svga    []byte    // SVGA memory behind GC 9 banks (4 KB units)
+	mouse   *fakeMouse
+}
+
+// fakeMouse: a mouse driver behind the 8042, with its own speed (2 counts per
+// pixel vertically) and acceleration (double above 20 counts per packet).
+type fakeMouse struct {
+	driver     bool
+	x, y, btn  int
+	ry         int // vertical counts left over
+	pkt        []byte
+	downs, ups int
+	maxX, maxY int
+}
+
+func (m *fakeMouse) feed(b []byte) {
+	for _, c := range b {
+		m.pkt = append(m.pkt, c)
+		if len(m.pkt) < 3 {
+			continue
+		}
+		p := m.pkt
+		m.pkt = nil
+		dx, dy := int(int8(p[1])), -int(int8(p[2]))
+		if dx > 20 || dx < -20 {
+			dx *= 2
+		}
+		m.x += dx
+		m.ry += dy
+		m.y += m.ry / 2
+		m.ry %= 2
+		m.x = max(0, min(m.x, m.maxX))
+		m.y = max(0, min(m.y, m.maxY))
+		nb := int(p[0] & 7)
+		if nb&^m.btn != 0 {
+			m.downs++
+		}
+		if m.btn&^nb != 0 {
+			m.ups++
+		}
+		m.btn = nb
+	}
 }
 
 func newFakeAgent(t *testing.T) *fakeAgent {
@@ -170,6 +211,28 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 		}
 		f.scans = append(f.scans, a[1:1+take]...)
 		return []byte{byte(take), 127}
+	case opMouse:
+		if !f.kbc {
+			f.status = 3
+			return nil
+		}
+		m := f.mouse
+		if a[0] == 1 {
+			n := int(a[1])
+			m.feed(a[2 : 2+n])
+			return []byte{byte(n), mouseQueue}
+		}
+		var fl byte = 1
+		if m.driver {
+			fl |= 2
+		} else {
+			return []byte{fl, 0, 0, 0, 0, 0, 0, mouseQueue}
+		}
+		d := []byte{fl}
+		d = binary.LittleEndian.AppendUint16(d, uint16(m.x))
+		d = binary.LittleEndian.AppendUint16(d, uint16(m.y))
+		d = binary.LittleEndian.AppendUint16(d, uint16(m.btn))
+		return append(d, mouseQueue)
 	case opMsgGet:
 		if a[0] != f.msgID && f.msg != "" {
 			return append([]byte{f.msgID, byte(len(f.msg))}, f.msg...)
@@ -1171,5 +1234,42 @@ func TestScreenshot(t *testing.T) {
 	cfg, _ := png.DecodeConfig(bytes.NewReader(pic))
 	if cfg.Width != 640 || cfg.Height != 400 {
 		t.Fatalf("default scale 2: %dx%d", cfg.Width, cfg.Height)
+	}
+}
+
+func TestMouse(t *testing.T) {
+	f := newFakeAgent(t)
+	f.kbc = true
+	f.mouse = &fakeMouse{driver: true, x: 320, y: 100, maxX: 639, maxY: 199}
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	tool := findTool("dos_mouse")
+	out, err := tool.Run(s, map[string]any{"action": "move", "x": 37.0, "y": 180.0})
+	if err != nil || f.mouse.x != 37 || f.mouse.y != 180 {
+		t.Fatalf("move: %v %q at %d,%d", err, out, f.mouse.x, f.mouse.y)
+	}
+	out, err = tool.Run(s, map[string]any{"action": "click", "x": 600.0, "y": 5.0, "button": "right"})
+	if err != nil || f.mouse.x != 600 || f.mouse.y != 5 || f.mouse.downs != 1 || f.mouse.ups != 1 || f.mouse.btn != 0 {
+		t.Fatalf("click: %v %q %+v", err, out, *f.mouse)
+	}
+	out, err = tool.Run(s, map[string]any{"action": "drag", "x": 100.0, "y": 100.0})
+	if err != nil || f.mouse.x != 100 || f.mouse.y != 100 || f.mouse.downs != 2 || f.mouse.btn != 0 {
+		t.Fatalf("drag: %v %q %+v", err, out, *f.mouse)
+	}
+	out, err = tool.Run(s, map[string]any{"action": "move", "x": 900.0, "y": 100.0})
+	if err != nil || !strings.Contains(out, "could not reach") || f.mouse.x != 639 {
+		t.Fatalf("edge: %v %q %+v", err, out, *f.mouse)
+	}
+	f.mouse.driver = false
+	if _, err = tool.Run(s, map[string]any{"action": "move", "x": 1.0, "y": 1.0}); err == nil {
+		t.Fatal("move without a driver should fail")
+	}
+	x := f.mouse.x
+	if _, err = tool.Run(s, map[string]any{"action": "move_by", "dx": -10.0, "dy": 0.0}); err != nil || f.mouse.x != x-10 {
+		t.Fatalf("move_by: %v at %d", err, f.mouse.x)
+	}
+	got := mousePackets(50, -3, btnLeft)
+	want := []byte{0x09, 40, 3, 0x09, 10, 0}
+	if string(got) != string(want) {
+		t.Fatalf("packets % x, want % x", got, want)
 	}
 }

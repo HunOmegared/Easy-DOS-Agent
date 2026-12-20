@@ -69,6 +69,8 @@ class Machine:
         self.kbc_obf = 0             # output buffer full
         self.kbc_stuck = False       # nobody reads port 60h (INT 9 never runs)
         self.injected = []           # bytes written with D2h
+        self.aux = []                # bytes written with D3h (mouse)
+        self.mouse = None            # (x, y, buttons) of a fake INT 33h driver
         self.kbc_other = []          # anything else written to 60h/64h
         self.kbc_lag = 0             # status reads before a D2h byte shows up
         self.kbc_delay = 0
@@ -294,12 +296,16 @@ class Machine:
         elif port in (0x3B4, 0x3B5, 0x3D4, 0x3D5):
             self.kbc_other.append((port, value))    # video (CRTC) writes, also recorded
         elif port == 0x64:
-            if value == 0xD2:
-                self.kbc_cmd = 0xD2
+            if value in (0xD2, 0xD3):
+                self.kbc_cmd = value
             elif value not in (0x0B, 0x0A):
                 self.kbc_other.append((port, value))
         elif port == 0x60:
-            if self.kbc_cmd == 0xD2:
+            if self.kbc_cmd == 0xD3:
+                self.kbc_cmd = None
+                self.aux.append(value)
+                self.kbc_obf = 1             # the IRQ 12 handler reads it
+            elif self.kbc_cmd == 0xD2:
                 if self.kbc_delay or self.kbc_obf:
                     self.kbc_overrun += 1    # written before INT 9 got the last one
                 self.injected.append(value)
@@ -340,6 +346,11 @@ class Machine:
                     self.w(UC_X86_REG_AX, (ax & 0xFF00) | 0xFF)
                     self.w(UC_X86_REG_BX, 0x4144)
                     self.w(UC_X86_REG_ES, self.installed_seg)
+        elif intno == 0x33 and ax == 3 and self.mouse is not None:
+            x, y, b = self.mouse
+            self.w(UC_X86_REG_BX, b)
+            self.w(UC_X86_REG_CX, x)
+            self.w(UC_X86_REG_DX, y)
         elif intno in (0x60, 0xF0):
             self.pkt(ah, al)
         elif intno == 0xF1:
@@ -1193,6 +1204,7 @@ def main():
     test_cross_build_remove()
     test_vga()
     test_extender_hold()
+    test_mouse()
 
     print("\n%d failure(s)" % failures)
     return failures
@@ -1383,6 +1395,44 @@ def symbols():
         if len(p) == 3 and all(c in "0123456789ABCDEFabcdef" for c in p[0]):
             sym[p[2]] = int(p[1], 16)
     return sym
+
+
+def test_mouse():
+    """MOUSE: state from INT 33h, PS/2 packets through the 8042 (D3h)."""
+    m = Machine(b"PACKETINT 0x60\r\nipaddr 192.168.1.50\r\nHOSTNAME x\r\n")
+    m.run_com(PROG_SEG, b"")
+    hip = [k for k, h in m.handles.items() if h[0] == b"\x08\x00"][0]
+
+    def call(args, seq):
+        m.sent.clear()
+        m.deliver(udp_frame(req(16, seq, args)), hip)
+        m.tick()
+        return parse_reply(m.sent[0]) if m.sent else None
+
+    r = call(b"\x00", 900)
+    check("MOUSE state, no driver, IRQ 12 masked: flags 0, position 0, 63 free",
+          r is not None and r[2] == 0 and r[3] == b"\x00" + bytes(6) + b"\x3f")
+    m.imr[1] = 0xE3                          # IRQ 12 open
+    m.set_vec(0x33, (0xF000, 0x0200))
+    m.mu.mem_write(lin(0xF000, 0x0200), b"\xcd\x33")   # not an IRET
+    m.mouse = (320, 200, 1)
+    r = call(b"\x00", 901)
+    check("MOUSE state with a driver: flags 3, x 320, y 200, left button",
+          r is not None and r[3] == bytes([3]) + struct.pack("<HHH", 320, 200, 1) + b"\x3f")
+    pk = bytes([0x08, 10, 0, 0x09, 0, 0, 0x08, 0, 0])
+    m.aux.clear()
+    r = call(bytes([1, len(pk)]) + pk, 902)
+    check("MOUSE: 9 bytes queued, 54 free", r is not None and r[3] == bytes([9, 54]))
+    check("MOUSE: fed to the 8042 with D3h in the same tick", bytes(m.aux) == pk and not m.kbc_other)
+    m.imr[1] = 0xF3                          # IRQ 12 masked: nobody reads, keep them
+    m.aux.clear()
+    call(bytes([1, 3]) + pk[:3], 903)
+    check("MOUSE: IRQ 12 masked: nothing fed (would block the keyboard)", m.aux == [])
+    m.imr[1] = 0xE3
+    m.tick()
+    check("MOUSE: fed when IRQ 12 opens", bytes(m.aux) == pk[:3])
+    r = call(bytes([1, 5]) + pk[:3], 904)
+    check("MOUSE: count larger than the data refused", r is not None and r[2] == 2)
 
 
 def test_cross_build_remove():

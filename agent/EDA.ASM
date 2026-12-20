@@ -29,6 +29,8 @@ STACKSZ   equ   384
 BEACON_TICKS equ 18
 SQSIZE    equ   128             ; scan code queue, power of two, < 256
 FEEDMAX   equ   24              ; scan codes fed per timer tick at most
+MQSIZE    equ   64              ; mouse byte queue, power of two
+MFEEDMAX  equ   24              ; mouse bytes fed per timer tick at most
 HOLDMAX   equ   90              ; ticks a file request may wait for DOS (5 s)
 MAXLIST   equ   60              ; directory entries per reply
 MAXPATH   equ   128
@@ -87,6 +89,9 @@ nde01     dw    0               ; times VCPI INT 67h AX=DE01h was called
 sq_head   db    0               ; scan code queue (ring of SQSIZE bytes)
 sq_tail   db    0
 sq        times SQSIZE db 0
+mq_head   db    0               ; mouse queue: PS/2 packet bytes for the 8042
+mq_tail   db    0
+mq        times MQSIZE db 0
 indos_ptr dd    0               ; InDOS flag (ErrorMode is the byte before it)
 in13      db    0               ; inside INT 13h (BIOS disk)
 in28      db    0               ; working from INT 28h (DOS idle at the prompt)
@@ -490,6 +495,10 @@ int08:
         mov     ah,1
 .keys:  mov     al,[cs:sq_head]                 ; scan codes waiting?
         cmp     al,[cs:sq_tail]
+        je      .mou
+        mov     ah,1
+.mou:   mov     al,[cs:mq_head]                 ; mouse bytes waiting?
+        cmp     al,[cs:mq_tail]
         je      .hot
         mov     ah,1
 .hot:   cmp     byte [cs:ov_open],0             ; both Shift keys: chat window
@@ -1556,6 +1565,8 @@ do_ip:
         je      op_msgput
         cmp     al,15
         je      op_vga
+        cmp     al,16
+        je      op_mouse
         cmp     al,7
         jb      .unk
         cmp     al,12
@@ -2414,6 +2425,98 @@ op_scan:
         jmp     reply
 .bad:   jmp     bad_args
 
+; MOUSE sub ...
+;  sub 0: state. Reply: flags (bit 0 = IRQ 12 open, bit 1 = mouse driver
+;         INT 33h present), x, y, buttons (le16 each, from INT 33h function
+;         3; 0 without a driver), free bytes in the mouse queue.
+;  sub 1, n, n bytes: PS/2 mouse bytes (3-byte packets) to feed through the
+;         keyboard controller. Reply: bytes queued, free bytes.
+op_mouse:
+        cmp     byte [has_kbc],0
+        jne     .ok
+        mov     byte [txbuf+48],3               ; status 3: no keyboard controller
+        jmp     reply
+.ok:    cmp     word [req_len],6+1
+        jb      .bad
+        mov     al,[si]
+        or      al,al
+        jz      .state
+        cmp     al,1
+        jne     .bad
+        cmp     word [req_len],6+2
+        jb      .bad
+        mov     cl,[si+1]
+        xor     ch,ch
+        mov     ax,cx
+        add     ax,6+2
+        cmp     ax,[req_len]
+        ja      .bad
+        add     si,2
+        xor     dx,dx
+        mov     bl,[mq_tail]
+.q:     jcxz    .done
+        mov     al,bl
+        inc     al
+        and     al,MQSIZE-1
+        cmp     al,[mq_head]
+        je      .done
+        xor     bh,bh
+        mov     ah,[si]
+        mov     [bx+mq],ah
+        mov     bl,al
+        inc     si
+        inc     dx
+        dec     cx
+        jmp     short .q
+.done:  mov     [mq_tail],bl
+        mov     al,dl
+        stosb
+        jmp     short .free
+.bad:   jmp     bad_args
+.state: xor     dx,dx                           ; DL = flags
+        in      al,0A1h
+        test    al,10h
+        jnz     .m
+        or      dl,1
+.m:     xor     bx,bx
+        xor     cx,cx
+        xor     si,si
+        push    es
+        mov     es,bx
+        mov     ax,[es:33h*4+2]                 ; a mouse driver: INT 33h set,
+        or      ax,ax                           ; and not just an IRET
+        jz      .nod
+        mov     bx,[es:33h*4]
+        mov     es,ax
+        cmp     byte [es:bx],0CFh
+        mov     bx,0
+        je      .nod
+        pop     es
+        or      dl,2
+        push    dx
+        push    di
+        mov     ax,3                            ; position and buttons
+        int     33h
+        mov     si,dx
+        pop     di
+        pop     dx
+        push    es
+.nod:   pop     es
+        mov     al,dl
+        stosb
+        mov     ax,cx
+        stosw
+        mov     ax,si
+        stosw
+        mov     ax,bx
+        stosw
+.free:  mov     al,[mq_head]
+        sub     al,[mq_tail]
+        dec     al
+        and     al,MQSIZE-1
+        stosb
+        jmp     reply
+
 ; feed_keys: give queued scan codes to the keyboard controller (command D2h:
 ; "write keyboard output buffer"). Each one raises IRQ 1 like a real key; the
 ; next one waits until INT 9 has read it.
@@ -2442,6 +2545,43 @@ feed_keys:
         and     bl,SQSIZE-1
         mov     [sq_head],bl
         call    kbc_outwait                     ; let INT 9 take it
+        jc      .r
+        loop    .next
+.r:     jmp     feed_mouse
+
+; feed_mouse: give queued PS/2 mouse bytes to the keyboard controller (command
+; D3h: "write auxiliary output buffer"). Each one raises IRQ 12 as if the
+; mouse had sent it, so mouse drivers and games with their own handler get
+; it alike. Only while IRQ 12 is open at the PIC: if nobody reads the bytes,
+; they would block the keyboard.
+feed_mouse:
+        cmp     byte [has_kbc],0
+        je      .r
+        mov     bl,[mq_head]
+        cmp     bl,[mq_tail]
+        je      .r
+        in      al,0A1h
+        test    al,10h
+        jnz     .r
+        sti
+        mov     cx,MFEEDMAX
+.next:  mov     bl,[mq_head]
+        cmp     bl,[mq_tail]
+        je      .r
+        call    kbc_idle
+        jc      .r
+        cli
+        mov     al,0D3h
+        out     64h,al
+        call    kbc_inwait
+        xor     bh,bh
+        mov     al,[bx+mq]
+        out     60h,al
+        sti
+        inc     bl
+        and     bl,MQSIZE-1
+        mov     [mq_head],bl
+        call    kbc_outwait                     ; let the IRQ 12 handler take it
         jc      .r
         loop    .next
 .r:     ret
