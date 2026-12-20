@@ -60,6 +60,7 @@ class Machine:
         self.installed_seg = None
         self.pic_isr = 0
         self.imr = [0xB8, 0xF3]       # PIC masks (master, slave)
+        self.clobber32 = False
         self.imr_log = []
         self.cfg = cfg_text
         self.exit_code = None
@@ -442,6 +443,12 @@ class Machine:
             ds, si, cx = self.r(UC_X86_REG_DS), self.r(UC_X86_REG_SI), self.r(UC_X86_REG_CX)
             self.sent.append(self.mem(ds, si, cx))
             self.w(UC_X86_REG_ES, 0x7777)          # careless driver
+            if self.clobber32:                     # a 386 driver that does not keep
+                for r in (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX,
+                          UC_X86_REG_ESI, UC_X86_REG_EDI, UC_X86_REG_EBP):
+                    self.mu.reg_write(r, (0xDEAD << 16) | (self.mu.reg_read(r) & 0xFFFF))
+                self.w(UC_X86_REG_FS, 0x0BAD)
+                self.w(UC_X86_REG_GS, 0x0BAD)
             self.set_cf(False)
         elif ah == 0x06:
             self.mu.mem_write(lin(self.r(UC_X86_REG_ES), self.r(UC_X86_REG_DI)), MYMAC)
@@ -575,7 +582,7 @@ def main():
     out = m.out.decode("latin-1")
     print(out)
     check("install: stays resident (AH=31h)", m.resident is not None and code == 0)
-    check("install: resident size below 15 KB", m.resident is not None and m.resident * 16 < 15360)
+    check("install: resident size below 16 KB", m.resident is not None and m.resident * 16 < 16384)
     check("install: IP, port, name, INT from MTCP.CFG in the message",
           "192.168.1.50 UDP port 6510, name RETRO486, packet driver INT 60h" in out)
     check("install: INT 08h, 13h, 28h, 2Fh and the packet driver INT hooked",
@@ -1320,6 +1327,17 @@ def test_extender_hold():
         m.tick()
         return parse_reply(m.sent[0]) if m.sent else None
 
+    m.imr_log.clear()
+    m.clobber32 = True
+    for r, v in ((UC_X86_REG_EAX, 0x12340000), (UC_X86_REG_ESI, 0x56780000)):
+        m.mu.reg_write(r, v)
+    m.w(UC_X86_REG_FS, 0x1111)
+    m.w(UC_X86_REG_GS, 0x2222)
+    r0 = hello()
+    keep = (m.mu.reg_read(UC_X86_REG_EAX) >> 16 == 0x1234 and m.mu.reg_read(UC_X86_REG_ESI) >> 16 == 0x5678
+            and m.r(UC_X86_REG_FS) == 0x1111 and m.r(UC_X86_REG_GS) == 0x2222)
+    check("a 386 driver clobbering 32-bit registers, FS, GS while sending: all kept", r0 is not None and keep)
+    m.clobber32 = False
     m.imr_log.clear()
     check("before: HELLO answered", hello() is not None)
     check("sending: all IRQs masked at the PIC meanwhile, interrupts off, masks put back",

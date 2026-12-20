@@ -7,6 +7,11 @@
   16-colour modes (0Dh, 0Eh, 10h, 12h), 256 colours (13h), unchained "mode X",
   CGA modes 4-6. The picture also goes to
   `%AppData%\EasyDOSAgent\screenshots\<machine>\`. Needs EDA.COM 0.3.
+* **386 packet drivers:** on a 386 or newer the agent keeps all 32-bit
+  registers and FS/GS around the driver's send function. Realtek's RTSPKT
+  (RTL8139) changed them; when the timer interrupt came while the DOS extender
+  of Pirates! Gold was in real mode (loading from disk during the intro), the
+  extender crashed.
 * **Games with DOS extenders:** sending replies while an extender started
   crashed Pirates! Gold (X32) on the real Integra, and so did taking requests
   with interrupts enabled. Now requests run with interrupts off (on only for

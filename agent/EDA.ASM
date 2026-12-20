@@ -76,6 +76,7 @@ beacon_due db   0
 has_kbc   db    0               ; 1 = AT keyboard controller: SCAN can inject
 nosti     db    1               ; requests run with interrupts off (DOS extenders)
 imr_save  dw    0               ; PIC masks while a frame is sent
+cpu386    db    0               ; 1 = 386 or newer: keep 32-bit registers, FS, GS
 old67     dd    0               ; INT 67h (EMS/VCPI), 0 = not hooked
 hold      dw    0               ; ticks to keep quiet: a DOS extender is starting
 HOLDTICKS equ   182             ; 10 seconds
@@ -2623,11 +2624,21 @@ pkt_send:                                       ; CX = frame length
         mov     al,0FFh
         out     0A1h,al
         out     21h,al
-        mov     si,txbuf
+        cmp     byte [cpu386],0                 ; 386 and up: the driver may use
+        je      .send                           ; 32-bit registers and FS/GS and
+        db      66h,60h                         ; not keep them, but the code we
+        db      0Fh,0A0h                        ; interrupted may need them (a DOS
+        db      0Fh,0A8h                        ; extender in real mode):
+.send:  mov     si,txbuf                        ; PUSHAD, PUSH FS, PUSH GS
         mov     ah,4
         call    pkt_call
         cli
-        mov     al,[imr_save+1]                 ; the masks as they were
+        cmp     byte [cpu386],0
+        je      .sent
+        db      0Fh,0A9h                        ; POP GS, POP FS, POPAD
+        db      0Fh,0A1h
+        db      66h,61h
+.sent:  mov     al,[imr_save+1]                 ; the masks as they were
         out     0A1h,al
         mov     al,[imr_save]
         out     21h,al
@@ -2816,6 +2827,29 @@ init:
         mov     cx,6
         call    pkt_call
 
+        pushf                                   ; 386 or newer? (FLAGS bits 12-15:
+        pop     ax                              ; always 1 on an 8086, always 0
+        mov     cx,ax                           ; on a 286 in real mode)
+        and     ax,0FFFh
+        push    ax
+        popf
+        pushf
+        pop     ax
+        and     ax,0F000h
+        cmp     ax,0F000h
+        je      .not386
+        mov     ax,cx
+        or      ax,0F000h
+        push    ax
+        popf
+        pushf
+        pop     ax
+        test    ax,0F000h
+        jz      .not386
+        mov     byte [cpu386],1
+.not386:
+        push    cx
+        popf
         mov     ax,3509h                        ; the keyboard handler now (BIOS,
         int     21h                             ; KEYB): the chat window uses it
         mov     [inst09],bx
