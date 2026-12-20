@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const hostVersion = "0.2"
+const hostVersion = "0.3"
 
 const usageText = `Easy DOS Agent host %s - use a DOS machine running EDA.COM
 
@@ -27,6 +27,7 @@ Commands:
   info                     agent and DOS version
   screen                   print the text screen
   run "command"            run a DOS command at the prompt, print its output
+  shot [file.png]          save a picture of a graphics screen
   type "text{ENTER}"       type: text through the BIOS buffer, special keys through the controller
   typekbd "text"           type everything as scan codes through the keyboard controller
   typebios "text"          type through the BIOS keyboard buffer only
@@ -110,6 +111,21 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	case "reboot":
 		name = "dos_reboot"
+	case "shot":
+		file := "screenshot.png"
+		if len(args) > 1 {
+			file = args[1]
+		}
+		pic, text, err := findTool("dos_screenshot").Image(sel, toolArgs)
+		if err == nil {
+			err = os.WriteFile(file, pic, 0o644)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "edahost:", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "%s\nwritten to %s\n", text, file)
+		return 0
 	case "run":
 		if len(args) < 2 {
 			fmt.Fprintln(stderr, `usage: edahost run "dir /w"`)

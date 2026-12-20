@@ -92,7 +92,7 @@ def ip_udp(src, dst, sport, dport, payload, dst_mac, src_mac):
 
 def main():
     mode, port = sys.argv[1], int(sys.argv[2])
-    if mode == "lan":
+    if mode in ("lan", "vga"):
         m = T.Machine(b"IPADDR 192.168.1.50\r\nHOSTNAME BRIDGE\r\n")
         m.run_com(T.PROG_SEG, b"")
     else:
@@ -105,11 +105,19 @@ def main():
         m.mu.mem_write(T.lin(0xB800, i * 2), b" \x07")
     put_text(m, 0, 0, "C:\\>")
     m.mu.mem_write(T.lin(0x40, 0x50), bytes([4, 0]))
+    if mode == "vga":                   # a 320x200x256 screen: pixel (x, y) = (x + y) & 255
+        v = m.vga = T.FakeVGA(m.mu)
+        v.seq[4], v.gc[5], v.atc[0x10] = 0x0E, 0x40, 0x41
+        for r, val in {1: 0x4F, 0x12: 0x8F, 7: 0x1F, 9: 0x41, 0x13: 0x28, 0x14: 0x40, 0x17: 0xA3,
+                       0x0C: 0, 0x0D: 0}.items():
+            v.crtc[r] = val
+        m.mu.mem_write(0x449, b"\x13")
+        m.mu.mem_write(0xA0000, bytes((x + y) & 255 for y in range(200) for x in range(320)))
     h_ip = [h for h, v in m.handles.items() if v[0] == b"\x08\x00"][0]
     h_arp = [h for h, v in m.handles.items() if v[0] == b"\x08\x06"][0]
 
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", port if mode == "lan" else 0))
+    s.bind(("127.0.0.1", port if mode != "nat" else 0))
     s.settimeout(0.055)
     host = ("127.0.0.1", port)          # nat: where the host listens
     peer = None
@@ -117,7 +125,7 @@ def main():
     while True:
         try:
             data, peer = s.recvfrom(2048)
-            if mode == "lan":
+            if mode != "nat":
                 m.deliver(T.udp_frame(data, sport=peer[1]), h_ip)
             else:                       # from the host, through "SLiRP": comes from 10.0.2.2
                 m.deliver(ip_udp(GW, GUEST, 6510, 6510, data, T.MYMAC, GWMAC), h_ip)
@@ -134,7 +142,7 @@ def main():
             elif f[12:14] == b"\x08\x00":
                 ulen = struct.unpack("!H", f[38:40])[0]
                 payload = f[42:42 + ulen - 8]
-                if mode == "lan":
+                if mode != "nat":
                     if peer:
                         s.sendto(payload, peer)
                 elif f[0:6] == GWMAC and f[30:34] == GW:

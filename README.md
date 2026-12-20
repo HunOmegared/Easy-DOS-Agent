@@ -12,9 +12,9 @@ to people through the command line.
 It costs nothing: the network card already in the machine, a free packet
 driver, and the AI app you already use. No API key and no extra hardware.
 
-> Status: **0.2**. Screen reading, typing, files, restart and chatting with
-> the AI from the DOS machine work; graphics screens are planned (see
-> [docs/DESIGN.md](docs/DESIGN.md)).
+> Status: **0.3**. Screen reading (text, and pictures of VGA graphics
+> screens), running commands, typing, files, restart and chatting with the
+> AI from the DOS machine work.
 >
 > **Tested on real hardware:** Amstrad Integra 486 (ECS UP8810 VIO board),
 > Realtek RTL8139 network card with its packet driver, MS-DOS 6.22, on a home
@@ -145,6 +145,8 @@ edahost info                         agent and DOS version
 edahost screen                       print the text screen
 edahost type "dir /w{ENTER}"         type on the DOS keyboard
 edahost typebios "dir{ENTER}"        type through the BIOS buffer only
+edahost run "dir /w"                 run a command at the prompt, print its output
+edahost shot picture.png             save a picture of a graphics screen (VGA)
 edahost peek 0040:0000 64            hex dump of DOS memory
 edahost ls C:\                       list a directory
 edahost cat C:\CONFIG.SYS            show a file
@@ -199,7 +201,8 @@ let the AI pick one with the `agent` argument of each tool. Claude Code:
 (Codex, Cursor, VS Code, LM Studio...) have a similar setting for stdio MCP
 servers.
 
-Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_type`, `dos_peek`,
+Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_screenshot`,
+`dos_run`, `dos_type`, `dos_peek`,
 `dos_list_dir`, `dos_read_file`, `dos_write_file`, `dos_delete_file`,
 `dos_make_dir`, `dos_copy_to_dos`, `dos_copy_from_dos`, `dos_reboot`,
 `dos_wait_message`, `dos_reply`.

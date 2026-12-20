@@ -122,6 +122,7 @@ class Machine:
         # environment
         mu.mem_write(lin(ENV_SEG, 0), b"PATH=C:\\DOS\x00MTCPX=1\x00" + envvar + b"=C:\\MTCP\\TCP.CFG\x00\x00")
         mu.hook_add(UC_HOOK_INTR, self.on_int)
+        self.vga = None
         mu.hook_add(UC_HOOK_INSN, self.on_in, None, 1, 0, UC_X86_INS_IN)
         mu.hook_add(UC_HOOK_INSN, self.on_out, None, 1, 0, UC_X86_INS_OUT)
 
@@ -256,6 +257,8 @@ class Machine:
         self.w(UC_X86_REG_EFLAGS, (fl | 1) if on else (fl & ~1))
 
     def on_in(self, uc, port, size, user):
+        if self.vga is not None and port in FakeVGA.PORTS:
+            return self.vga.inp(port)
         if port == 0x20:
             return self.pic_isr
         if port == 0x64:
@@ -274,7 +277,9 @@ class Machine:
         return 0
 
     def on_out(self, uc, port, size, value, user):
-        if port in (0x3B4, 0x3B5, 0x3D4, 0x3D5):
+        if self.vga is not None and port in FakeVGA.PORTS:
+            self.vga.outp(port, value & 0xFF)
+        elif port in (0x3B4, 0x3B5, 0x3D4, 0x3D5):
             self.kbc_other.append((port, value))    # video (CRTC) writes, also recorded
         elif port == 0x64:
             if value == 0xD2:
@@ -598,7 +603,7 @@ def main():
     ok = rep is not None and rep[0] == 0x81 and rep[1] == 7 and rep[2] == 0
     if ok:
         d = rep[3]
-        ok = d[0] == 1 and d[1] == 0 and d[2] == 2 and d[3] == 6 and d[4] == 22 and d[12:13] == b"\x08" \
+        ok = d[0] == 1 and d[1] == 0 and d[2] == 3 and d[3] == 6 and d[4] == 22 and d[12:13] == b"\x08" \
             and d[13:21] == b"RETRO486"
     check("HELLO: reply with version, DOS 6.22 and name", ok)
 
@@ -1168,9 +1173,112 @@ def main():
 
     test_overlay()
     test_cross_build_remove()
+    test_vga()
 
     print("\n%d failure(s)" % failures)
     return failures
+
+
+class FakeVGA:
+    """VGA registers and four planes; the read map decides what A000h shows."""
+    PORTS = {0x3C0, 0x3C1, 0x3C4, 0x3C5, 0x3C7, 0x3C8, 0x3C9, 0x3CC, 0x3CE, 0x3CF, 0x3D4, 0x3D5, 0x3DA}
+
+    def __init__(self, mu):
+        self.mu = mu
+        self.misc = 0x63
+        self.seq = [3, 1, 0x0F, 0, 6]
+        self.gc = [0, 0, 0, 0, 0, 0, 5, 0x0F, 0xFF]
+        self.crtc = [i * 3 & 0xFF for i in range(25)]
+        self.atc = [i for i in range(16)] + [1, 0, 0x0F, 0, 0]
+        self.dac = bytes((i * 5) & 0x3F for i in range(768))
+        self.si = self.gi = self.ci = 0
+        self.ai, self.aff = 0x20, 0        # attribute index (with PAS), flip-flop
+        self.dac_state, self.dac_w, self.dac_r = 0, 0, 0
+        self.planes = [bytes(((i * 7 + p * 50) & 0xFF) for i in range(65536)) for p in range(4)]
+        self.show()
+
+    def show(self):
+        if self.seq[4] & 8:                 # chain 4: A000h is linear, the planes are not shown
+            return
+        self.mu.mem_write(0xA0000, self.planes[self.gc[4] & 3])
+
+    def inp(self, port):
+        if port == 0x3C4: return self.si
+        if port == 0x3C5: return self.seq[self.si] if self.si < 5 else 0
+        if port == 0x3CE: return self.gi
+        if port == 0x3CF: return self.gc[self.gi] if self.gi < 9 else 0
+        if port == 0x3D4: return self.ci
+        if port == 0x3D5: return self.crtc[self.ci] if self.ci < 25 else 0
+        if port == 0x3CC: return self.misc
+        if port == 0x3DA:
+            self.aff = 0
+            return 0
+        if port == 0x3C0: return self.ai
+        if port == 0x3C1: return self.atc[self.ai & 0x1F] if (self.ai & 0x1F) < 21 else 0
+        if port == 0x3C7: return 3 if self.dac_state == 3 else 0
+        if port == 0x3C8: return self.dac_w if self.dac_state == 0 else self.dac_r
+        if port == 0x3C9:
+            v = self.dac[self.dac_r * 3 + self.dac_c]
+            self.dac_c += 1
+            if self.dac_c == 3:
+                self.dac_c, self.dac_r = 0, (self.dac_r + 1) & 0xFF
+            return v
+        return 0
+
+    def outp(self, port, v):
+        if port == 0x3C4: self.si = v
+        elif port == 0x3C5: self.seq[self.si] = v
+        elif port == 0x3CE: self.gi = v
+        elif port == 0x3CF:
+            self.gc[self.gi] = v
+            if self.gi == 4:
+                self.show()
+        elif port == 0x3D4: self.ci = v
+        elif port == 0x3D5: self.crtc[self.ci] = v
+        elif port == 0x3C0:
+            if self.aff == 0:
+                self.ai = v
+            else:
+                self.atc[self.ai & 0x1F] = v
+            self.aff ^= 1
+        elif port == 0x3C7:
+            self.dac_state, self.dac_r, self.dac_c = 3, v, 0
+        elif port == 0x3C8:
+            self.dac_state, self.dac_w = 0, v
+
+
+def test_vga():
+    """VGA state and plane reads (graphics screenshots); registers put back."""
+    m = Machine(b"PACKETINT 0x60\r\nipaddr 192.168.1.50\r\nHOSTNAME x\r\n")
+    m.run_com(PROG_SEG, b"")
+    v = m.vga = FakeVGA(m.mu)
+    m.mu.mem_write(0x449, b"\x12")
+    v.si, v.gi, v.ci, v.ai = 2, 8, 0x0E, 0x31          # a program left these
+    v.dac_state, v.dac_w = 0, 0x40
+    hip = [k for k, h in m.handles.items() if h[0] == b"\x08\x00"][0]
+
+    def call(args, seq):
+        m.sent.clear()
+        m.deliver(udp_frame(req(15, seq, args)), hip)
+        m.tick()
+        return parse_reply(m.sent[0]) if m.sent else None
+
+    r = call(b"\x00", 900)
+    d = r[3] if r else b""
+    ok = (len(d) == 1 + 1 + 5 + 9 + 25 + 21 + 768 and d[0] == 0x12 and d[1] == 0x63
+          and list(d[2:7]) == v.seq and list(d[7:16]) == v.gc and list(d[16:41]) == v.crtc
+          and list(d[41:62]) == v.atc and d[62:] == v.dac)
+    check("VGA state: mode, misc, sequencer, GC, CRTC, attribute, DAC", ok)
+    check("VGA state: index registers and DAC write index put back",
+          (v.si, v.gi, v.ci, v.ai & 0x3F, v.aff, v.dac_state, v.dac_w) == (2, 8, 0x0E, 0x31, 0, 0, 0x40))
+    v.gc[4], v.gc[5] = 1, 0x0A                          # read map 1, read mode 1
+    v.show()
+    r = call(b"\x01\x02" + struct.pack("<HH", 0x1000, 1000), 901)
+    d = r[3] if r else b""
+    check("VGA plane 2 read at A000:1000", d[4:] == v.planes[2][0x1000:0x1000 + 1000])
+    check("VGA plane read: read map, read mode and GC index put back", (v.gc[4], v.gc[5], v.gi) == (1, 0x0A, 8))
+    r = call(b"\x02", 902)
+    check("VGA unknown sub-operation: bad arguments", r is not None and r[2] == 2)
 
 
 def symbols():

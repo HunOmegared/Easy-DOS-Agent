@@ -1,0 +1,320 @@
+// Easy DOS Agent host - screenshots of graphics screens (VGA).
+//
+// The agent reads the VGA registers, the DAC palette and the display memory
+// plane by plane (operation VGA); this file turns that into a PNG for the
+// usual modes: 16-colour planar (0Dh, 0Eh, 10h, 12h), 256-colour chain-4
+// (13h), unchained 256-colour ("mode X") and the CGA modes 4, 5 and 6.
+//
+// Copyright (C) 2026 Daniel Szentmiklosi. GPLv3, see LICENSE.
+
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+const opVGA = 15
+
+// VGAState is what VGA 0 returns.
+type VGAState struct {
+	Mode byte // BIOS video mode (0040:0049)
+	Misc byte
+	Seq  [5]byte
+	GC   [9]byte
+	CRTC [25]byte
+	ATC  [21]byte
+	DAC  [768]byte
+}
+
+// VGAState reads the VGA registers and the palette.
+func (a *Agent) VGAState() (VGAState, error) {
+	r, err := a.call(opVGA, []byte{0})
+	if err != nil {
+		return VGAState{}, err
+	}
+	var st VGAState
+	d := r.data
+	if len(d) < 1+1+5+9+25+21+768 {
+		return st, errors.New("short VGA reply (agent older than 0.3?)")
+	}
+	st.Mode, st.Misc = d[0], d[1]
+	d = d[2:]
+	d = d[copy(st.Seq[:], d):]
+	d = d[copy(st.GC[:], d):]
+	d = d[copy(st.CRTC[:], d):]
+	d = d[copy(st.ATC[:], d):]
+	copy(st.DAC[:], d)
+	return st, nil
+}
+
+// VGARead reads n bytes of display memory from A000:off, from one plane
+// (0-3) or as the CPU sees it (plane 0xFF).
+func (a *Agent) VGARead(plane byte, off, n int) ([]byte, error) {
+	out := make([]byte, 0, n)
+	for n > 0 {
+		c := n
+		if c > maxPeek {
+			c = maxPeek
+		}
+		if off+c > 0x10000 {
+			c = 0x10000 - off
+		}
+		if c <= 0 {
+			break
+		}
+		args := []byte{1, plane}
+		args = binary.LittleEndian.AppendUint16(args, uint16(off))
+		args = binary.LittleEndian.AppendUint16(args, uint16(c))
+		r, err := a.call(opVGA, args)
+		if err != nil {
+			return nil, err
+		}
+		if len(r.data) < 4+c {
+			return nil, errors.New("short VGA plane reply")
+		}
+		out = append(out, r.data[4:4+c]...)
+		off += c
+		n -= c
+	}
+	return out, nil
+}
+
+// geometry of the visible picture from the CRTC
+func (st VGAState) geometry() (w, h, stride, start int) {
+	c := st.CRTC
+	w = (int(c[1]) + 1) * 8
+	if st.GC[5]&0x40 != 0 { // 256 colours: two dots per pixel
+		w /= 2
+	}
+	vde := int(c[0x12]) | int(c[7]&0x02)<<7 | int(c[7]&0x40)<<3
+	lines := vde + 1
+	lines /= int(c[9]&0x1F) + 1
+	if c[9]&0x80 != 0 {
+		lines /= 2
+	}
+	h = lines
+	switch {
+	case c[0x14]&0x40 != 0:
+		stride = int(c[0x13]) * 8
+	case c[0x17]&0x40 != 0:
+		stride = int(c[0x13]) * 2
+	default:
+		stride = int(c[0x13]) * 4
+	}
+	start = int(c[0x0C])<<8 | int(c[0x0D])
+	return
+}
+
+// palette entry through the attribute controller, for 16-colour (and CGA) modes
+func (st VGAState) attrColor(i byte) color.RGBA {
+	i &= st.ATC[0x12] & 0x0F
+	v := st.ATC[i&0x0F]
+	var idx int
+	if st.ATC[0x10]&0x80 != 0 {
+		idx = int(st.ATC[0x14]&0x0C)<<4 | int(st.ATC[0x14]&0x03)<<4 | int(v&0x0F)
+	} else {
+		idx = int(st.ATC[0x14]&0x0C)<<4 | int(v&0x3F)
+	}
+	return st.dacColor(idx)
+}
+
+func (st VGAState) dacColor(idx int) color.RGBA {
+	c6 := func(v byte) uint8 { v &= 0x3F; return v<<2 | v>>4 }
+	return color.RGBA{c6(st.DAC[idx*3]), c6(st.DAC[idx*3+1]), c6(st.DAC[idx*3+2]), 255}
+}
+
+// Screenshot reads a graphics screen and returns it as an image.
+func (a *Agent) Screenshot() (*image.RGBA, string, error) {
+	st, err := a.VGAState()
+	if err != nil {
+		return nil, "", err
+	}
+	if st.Mode <= 3 || st.Mode == 7 {
+		return nil, "", errors.New("the screen is in text mode: use dos_screen to read it")
+	}
+	if st.ATC[0x10]&1 == 0 && st.GC[6]&1 == 0 {
+		return nil, "", errors.New("the VGA is in a text mode: use dos_screen to read it")
+	}
+	switch st.Mode {
+	case 4, 5, 6:
+		return a.cgaShot(st)
+	}
+	w, h, stride, start := st.geometry()
+	if w <= 0 || h <= 0 || w > 1024 || h > 768 || stride <= 0 {
+		return nil, "", fmt.Errorf("unusual video mode %02Xh (%dx%d), cannot read it", st.Mode, w, h)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	switch {
+	case st.GC[5]&0x40 != 0 && st.Seq[4]&0x08 != 0: // 256 colours, chain 4 (mode 13h)
+		base := start * 4
+		mem, err := a.VGARead(0xFF, base, (h-1)*stride+w)
+		if err != nil {
+			return nil, "", err
+		}
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				if i := y*stride + x; i < len(mem) {
+					img.SetRGBA(x, y, st.dacColor(int(mem[i])))
+				}
+			}
+		}
+		return img, fmt.Sprintf("mode %02Xh, %dx%d, 256 colours", st.Mode, w, h), nil
+	case st.GC[5]&0x40 != 0: // 256 colours unchained (mode X)
+		var planes [4][]byte
+		n := (h-1)*stride + (w+3)/4
+		for p := 0; p < 4; p++ {
+			if planes[p], err = a.VGARead(byte(p), start, n); err != nil {
+				return nil, "", err
+			}
+		}
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				if i := y*stride + x/4; i < len(planes[x&3]) {
+					img.SetRGBA(x, y, st.dacColor(int(planes[x&3][i])))
+				}
+			}
+		}
+		return img, fmt.Sprintf("mode %02Xh (unchained), %dx%d, 256 colours", st.Mode, w, h), nil
+	default: // 16 colours, planar
+		var planes [4][]byte
+		n := (h-1)*stride + (w+7)/8
+		for p := 0; p < 4; p++ {
+			if planes[p], err = a.VGARead(byte(p), start, n); err != nil {
+				return nil, "", err
+			}
+		}
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				i, bit := y*stride+x/8, uint(7-x&7)
+				var v byte
+				for p := 0; p < 4; p++ {
+					if i < len(planes[p]) {
+						v |= (planes[p][i] >> bit & 1) << p
+					}
+				}
+				img.SetRGBA(x, y, st.attrColor(v))
+			}
+		}
+		return img, fmt.Sprintf("mode %02Xh, %dx%d, 16 colours", st.Mode, w, h), nil
+	}
+}
+
+// CGA modes: B800h, even lines at 0, odd lines at 2000h, 80 bytes a line
+func (a *Agent) cgaShot(st VGAState) (*image.RGBA, string, error) {
+	mem := make([]byte, 0, 0x4000)
+	for off := 0; off < 0x4000; off += maxPeek {
+		n := maxPeek
+		if off+n > 0x4000 {
+			n = 0x4000 - off
+		}
+		b, err := a.Peek(0xB800, uint16(off), n)
+		if err != nil {
+			return nil, "", err
+		}
+		mem = append(mem, b...)
+	}
+	w, bits := 320, 2
+	if st.Mode == 6 {
+		w, bits = 640, 1
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, 200))
+	for y := 0; y < 200; y++ {
+		row := (y&1)*0x2000 + (y>>1)*80
+		for x := 0; x < w; x++ {
+			b := mem[row+x*bits/8]
+			shift := uint(8 - bits - (x*bits)%8)
+			v := b >> shift & byte(1<<bits-1)
+			img.SetRGBA(x, y, st.attrColor(v))
+		}
+	}
+	return img, fmt.Sprintf("CGA mode %02Xh, %dx200", st.Mode, w), nil
+}
+
+// scaled makes small pictures bigger (nearest neighbour), so they are easy to see.
+func scaled(src *image.RGBA, f int) *image.RGBA {
+	if f <= 1 {
+		return src
+	}
+	b := src.Bounds()
+	dst := image.NewRGBA(image.Rect(0, 0, b.Dx()*f, b.Dy()*f))
+	for y := 0; y < dst.Bounds().Dy(); y++ {
+		for x := 0; x < dst.Bounds().Dx(); x++ {
+			dst.SetRGBA(x, y, src.RGBAAt(x/f, y/f))
+		}
+	}
+	return dst
+}
+
+func screenshotRoot() string {
+	if d, err := os.UserConfigDir(); err == nil {
+		return filepath.Join(d, "EasyDOSAgent", "screenshots")
+	}
+	return "eda-screenshots"
+}
+
+// takeScreenshot makes the PNG, saves a copy on the PC and returns both.
+func (a *Agent) takeScreenshot(scale int) ([]byte, string, error) {
+	img, what, err := a.Screenshot()
+	if err != nil {
+		return nil, "", err
+	}
+	if scale == 0 {
+		scale = 1
+		if img.Bounds().Dx() <= 320 {
+			scale = 2
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, scaled(img, scale)); err != nil {
+		return nil, "", err
+	}
+	name := a.name
+	if h, err := a.Hello(); err == nil && h.Name != "" {
+		name = h.Name
+	}
+	if name == "" {
+		name = a.Addr.IP.String()
+	}
+	dir := filepath.Join(screenshotRoot(), name)
+	path := filepath.Join(dir, time.Now().Format("2006-01-02_150405")+".png")
+	if err := os.MkdirAll(dir, 0o755); err == nil {
+		if os.WriteFile(path, buf.Bytes(), 0o644) == nil {
+			what += ", saved as " + path
+		}
+	}
+	return buf.Bytes(), what, nil
+}
+
+func init() {
+	tools = append(tools, Tool{
+		Name: "dos_screenshot",
+		Description: "Takes a picture of the DOS machine's graphics screen (VGA: 16 and 256 colour modes, mode X, CGA " +
+			"modes) and returns it as an image; a copy is saved on the PC. For text screens use dos_screen. Reading " +
+			"the palette can disturb a palette fade that runs at that moment for a frame.",
+		Params: []Param{agentParam,
+			{Name: "scale", Type: "integer", Description: "Enlarge 1-4 times (default: 2 for 320-pixel modes, else 1)."}},
+		Image: func(s *Selector, args map[string]any) ([]byte, string, error) {
+			scale := 0
+			if v, ok := num(args, "scale"); ok {
+				if v < 1 || v > 4 {
+					return nil, "", errors.New("scale must be between 1 and 4")
+				}
+				scale = v
+			}
+			a, err := s.Get(str(args, "agent"))
+			if err != nil {
+				return nil, "", err
+			}
+			return a.takeScreenshot(scale)
+		},
+	})
+}

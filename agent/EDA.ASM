@@ -19,7 +19,7 @@
 
 MUXID     equ   0E7h            ; INT 2Fh multiplex id
 VER_MAJ   equ   0
-VER_MIN   equ   2
+VER_MIN   equ   3
 PROTO     equ   1               ; protocol version in every packet
 RXMAX     equ   1518
 MAXPEEK   equ   1400            ; largest PEEK in one reply
@@ -136,6 +136,9 @@ ov_lastl  db    0               ; last message sent, shown as "You: ..."
 ov_last   times INMAX db 0
 ov_ansl   dw    0               ; answer being shown (in out_text)
 ov_row    db    0               ; drawing position
+vga_misc  db    0               ; VGA state read: misc output register
+vga_atci  db    0               ; ... attribute controller index as it was
+vga_stat  dw    0               ; ... input status port (3DAh / 3BAh)
 ov_stat   db    0FFh            ; status shown in the frame (0FFh = not drawn)
 heard_at  dw    0               ; BIOS tick of the last MSGGET from the host
 heard_yes db    0
@@ -1486,6 +1489,8 @@ do_ip:
         je      op_msgget
         cmp     al,14
         je      op_msgput
+        cmp     al,15
+        je      op_vga
         cmp     al,7
         jb      .unk
         cmp     al,12
@@ -1594,6 +1599,168 @@ op_peek:
         mov     ds,bx
         rep     movsb
         pop     ds
+        jmp     reply
+
+; ----------------------------------------------------------------------------
+;  VGA (15): what a graphics screen needs to be read. Registers are only read;
+;  every index register touched is put back, interrupts are off meanwhile.
+;  VGA 0: state = BIOS mode, misc output, sequencer 0-4, graphics controller
+;         0-8, CRTC 0-24, attribute controller 0-20, DAC 768 bytes
+;  VGA 1, plane, offset, length: bytes from A000:offset with the read map set
+;         to plane (FFh: leave it, for chain-4 256-colour modes); read mode 0
+; ----------------------------------------------------------------------------
+op_vga:
+        cmp     word [req_len],6+1
+        jb      bad_args
+        cmp     byte [si],1
+        je      .plane
+        cmp     byte [si],0
+        jne     bad_args
+        push    ds
+        mov     ax,40h
+        mov     ds,ax
+        mov     al,[49h]
+        pop     ds
+        stosb
+        cli
+        mov     dx,3CCh                         ; misc output (read port)
+        in      al,dx
+        stosb
+        mov     [vga_misc],al                   ; bit 0: CRTC at 3D4h
+        mov     dx,3C4h                         ; sequencer 0-4
+        mov     cx,5
+        call    .regs
+        mov     dx,3CEh                         ; graphics controller 0-8
+        mov     cx,9
+        call    .regs
+        mov     dx,3B4h                         ; CRTC 0-24
+        test    byte [vga_misc],1
+        jz      .crt
+        mov     dl,0D4h
+.crt:   mov     cx,25
+        call    .regs
+        add     dl,6                            ; 3DAh / 3BAh: input status
+        mov     [vga_stat],dx
+        in      al,dx                           ; attribute flip-flop: index
+        mov     dx,3C0h
+        in      al,dx                           ; the index as it was
+        mov     [vga_atci],al
+        xor     cx,cx
+.atc:   mov     dx,[vga_stat]
+        in      al,dx
+        mov     dx,3C0h
+        mov     al,cl
+        or      al,20h                          ; keep the screen on
+        out     dx,al
+        inc     dx
+        in      al,dx                           ; 3C1h: data
+        stosb
+        inc     cx
+        cmp     cx,21
+        jb      .atc
+        mov     dx,[vga_stat]
+        in      al,dx
+        mov     dx,3C0h
+        mov     al,[vga_atci]                   ; the old index back
+        out     dx,al
+        mov     dx,[vga_stat]
+        in      al,dx                           ; flip-flop: index state
+        mov     dx,3C7h                         ; DAC: read or write mode?
+        in      al,dx
+        mov     bl,al
+        mov     dx,3C8h
+        in      al,dx                           ; its index
+        mov     bh,al
+        mov     dx,3C7h
+        xor     al,al
+        out     dx,al
+        mov     dx,3C9h
+        mov     cx,768
+.dac:   in      al,dx
+        stosb
+        loop    .dac
+        and     bl,3
+        cmp     bl,3
+        je      .rd
+        mov     dx,3C8h                         ; it was writing: same index
+        mov     al,bh
+        out     dx,al
+        jmp     short .done
+.rd:    mov     dx,3C7h                         ; it was reading
+        mov     al,bh
+        dec     al
+        out     dx,al
+.done:  sti
+        jmp     reply
+.regs:  in      al,dx                           ; DX index port, CX registers
+        mov     ah,al                           ; from 0, index put back
+        xor     bx,bx
+.r1:    mov     al,bl
+        out     dx,al
+        inc     dx
+        in      al,dx
+        dec     dx
+        stosb
+        inc     bx
+        loop    .r1
+        mov     al,ah
+        out     dx,al
+        ret
+.plane: cmp     word [req_len],6+6
+        jb      bad_args
+        mov     bl,[si+1]                       ; plane
+        mov     ax,[si+2]                       ; offset
+        mov     cx,[si+4]                       ; length
+        cmp     cx,MAXPEEK
+        ja      bad_args
+        push    ax
+        stosw
+        mov     ax,cx
+        stosw
+        pop     si
+        cli
+        mov     dx,3CEh
+        in      al,dx
+        push    ax                              ; GC index
+        mov     al,5
+        out     dx,al
+        inc     dx
+        in      al,dx
+        push    ax                              ; GC 5 (mode)
+        and     al,0F7h                         ; read mode 0
+        out     dx,al
+        dec     dx
+        mov     al,4
+        out     dx,al
+        inc     dx
+        in      al,dx
+        push    ax                              ; GC 4 (read map)
+        cmp     bl,0FFh
+        je      .copy
+        mov     al,bl
+        and     al,3
+        out     dx,al
+.copy:  push    ds
+        mov     ax,0A000h
+        mov     ds,ax
+        rep     movsb
+        pop     ds
+        dec     dx                              ; restore GC 4, 5 and the index
+        mov     al,4
+        out     dx,al
+        inc     dx
+        pop     ax
+        out     dx,al
+        dec     dx
+        mov     al,5
+        out     dx,al
+        inc     dx
+        pop     ax
+        out     dx,al
+        dec     dx
+        pop     ax
+        out     dx,al
+        sti
         jmp     reply
 
 ; KEYS n, n x (ascii | scan<<8): put keystrokes into the BIOS buffer
@@ -3267,7 +3434,7 @@ k_ipaddr  db    'IPADDR',0
 k_hostname db   'HOSTNAME',0
 k_packetint db  'PACKETINT',0
 
-msg_banner  db  'Easy DOS Agent 0.2  (C) 2026 Daniel Szentmiklosi, GPLv3',13,10,'$'
+msg_banner  db  'Easy DOS Agent 0.3  (C) 2026 Daniel Szentmiklosi, GPLv3',13,10,'$'
 msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/HOST:a.b.c.d] [/KBD:BIOS] [/U]',13,10
             db  '  Without /IP the address, name and packet driver INT are read',13,10
             db  '  from the mTCP configuration file (MTCPCFG), e.g. after DHCP.',13,10

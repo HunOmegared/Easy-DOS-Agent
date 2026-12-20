@@ -10,7 +10,7 @@ Nem kell hozzá API-kulcs és semmilyen extra hardver: elég a gépben lévő
 hálózati kártya, egy ingyenes packet driver, és az AI-program, amit amúgy is
 használsz (például a Claude Desktop).
 
-Ez az útmutató a 0.2-es verzióhoz készült.
+Ez az útmutató a 0.3-as verzióhoz készült.
 
 ## Hogyan működik?
 
@@ -144,6 +144,8 @@ Egyszerűen írd le, mit szeretnél, például:
 - *„Listázd ki a C:\GAMES mappát.”*
 - *„Másold fel a gépre ezt a drivert, és tedd be az AUTOEXEC.BAT-ba.”*
 - *„Indítsd újra a DOS-os gépet.”*
+- *„Futtasd le a MEM /C parancsot, és mondd meg, mennyi a szabad memória.”*
+- *„Csinálj képet a képernyőről.”* (grafikus módban is: játékok, telepítők)
 
 Mielőtt az AI módosít vagy töröl egy fájlt a DOS-os gépen, az `edahost`
 **elmenti a régi változatot a PC-re**, ide:
@@ -180,6 +182,8 @@ Amit érdemes tudni:
 edahost list                         a DOS-os gépek a hálózaton
 edahost info                         az EDA és a DOS verziója
 edahost screen                       a képernyő szövege
+edahost run "dir /w"                 parancs futtatása, a kimenetét kiírja
+edahost shot kep.png                 kép a grafikus képernyőről (VGA)
 edahost type "dir /w{ENTER}"         gépelés a DOS-os billentyűzeten
 edahost ls C:\                       egy mappa tartalma
 edahost cat C:\CONFIG.SYS            egy fájl kiírása

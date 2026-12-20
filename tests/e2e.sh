@@ -10,7 +10,7 @@ python3 "$HERE/agent/bridge.py" lan 6611 > /tmp/eda-bridge-lan.log 2>&1 &
 BR=$!
 sleep 2
 E="/tmp/edahost-e2e -port 6612 -agent 127.0.0.1:6611"
-$E info | grep -q "BRIDGE: Easy DOS Agent 0.2, DOS 6.22" || { echo "lan info FAIL"; fail=1; }
+$E info | grep -q "BRIDGE: Easy DOS Agent 0.3, DOS 6.22" || { echo "lan info FAIL"; fail=1; }
 $E type "ver{ENTER}echo this line is longer than the fifteen key buffer{ENTER}" | grep -q "keyboard controller" || { echo "lan type method FAIL"; fail=1; }
 $E screen > /tmp/eda-screen.txt
 grep -q "^C:\\\\>echo this line is longer than the fifteen key buffer$" /tmp/eda-screen.txt || { echo "lan screen FAIL"; cat /tmp/eda-screen.txt; fail=1; }
@@ -39,12 +39,27 @@ BR=$!
 sleep 2
 E="/tmp/edahost-e2e -port 6613"
 $E list > /tmp/eda-list.txt
-grep -q "R486: Easy DOS Agent 0.2" /tmp/eda-list.txt || { echo "nat list FAIL"; cat /tmp/eda-list.txt; fail=1; }
+grep -q "R486: Easy DOS Agent 0.3" /tmp/eda-list.txt || { echo "nat list FAIL"; cat /tmp/eda-list.txt; fail=1; }
 $E -agent r486 type "dir{ENTER}" >/dev/null || { echo "nat type FAIL"; fail=1; }
 $E -agent r486 screen | grep -q "^C:\\\\>dir$" || { echo "nat screen FAIL"; fail=1; }
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"dos_screen","arguments":{}}}' \
   | $E mcp 2>/dev/null | grep -qF 'u003edir' || { echo "nat mcp FAIL"; fail=1; }
+kill $BR
+
+# a graphics screenshot through the real TSR (fake VGA card in the emulator)
+python3 "$HERE/agent/bridge.py" vga 6621 > /tmp/eda-bridge-vga.log 2>&1 &
+BR=$!
+sleep 2
+E="/tmp/edahost-e2e -port 6622 -agent 127.0.0.1:6621"
+rm -f /tmp/eda-shot.png
+$E shot /tmp/eda-shot.png | grep -q "320x200, 256 colours" || { echo "vga shot FAIL"; fail=1; }
+python3 - <<'PY' || { echo "vga png FAIL"; fail=1; }
+import struct, zlib, sys
+d = open("/tmp/eda-shot.png", "rb").read()
+w, h = struct.unpack(">II", d[16:24])
+sys.exit(0 if (w, h) == (640, 400) else 1)
+PY
 kill $BR
 
 [ $fail = 0 ] && echo "e2e: all ok"

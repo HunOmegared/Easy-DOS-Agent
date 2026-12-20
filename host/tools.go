@@ -20,6 +20,8 @@ type Tool struct {
 	Description string
 	Params      []Param
 	Run         func(s *Selector, args map[string]any) (string, error)
+	// Image, instead of Run: a tool that returns a PNG picture and a line of text
+	Image func(s *Selector, args map[string]any) ([]byte, string, error)
 }
 
 type Param struct {

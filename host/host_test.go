@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"image/color"
+	"image/png"
 	"net"
 	"os"
 	"path/filepath"
@@ -32,10 +34,12 @@ type fakeAgent struct {
 	msgID   byte
 	msg     string
 	answer  string
-	cp      uint16 // code page reported in HELLO (0: old agent, not reported)
-	keyb    bool   // a keyboard driver is loaded
-	name    string // name in HELLO ("" = FAKE)
-	drain   bool   // a program reads the BIOS buffer: no 15-key limit
+	cp      uint16    // code page reported in HELLO (0: old agent, not reported)
+	keyb    bool      // a keyboard driver is loaded
+	name    string    // name in HELLO ("" = FAKE)
+	drain   bool      // a program reads the BIOS buffer: no 15-key limit
+	vga     []byte    // VGA 0 reply (state); nil: old agent
+	planes  [4][]byte // display memory planes (64 KB each)
 }
 
 func newFakeAgent(t *testing.T) *fakeAgent {
@@ -181,6 +185,20 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 		return nil
 	case opList, opRead, opWrite, opDelete, opMkdir:
 		return f.fileOp(op, a)
+	case opVGA:
+		if f.vga == nil {
+			f.status = 1
+			return nil
+		}
+		if a[0] == 0 {
+			return f.vga
+		}
+		plane, off, n := a[1], int(binary.LittleEndian.Uint16(a[2:])), int(binary.LittleEndian.Uint16(a[4:]))
+		src := f.mem[0xA0000:0xB0000]
+		if plane != 0xFF {
+			src = f.planes[plane&3]
+		}
+		return append(append([]byte{}, a[2:6]...), src[off:off+n]...)
 	case opKeys:
 		cnt := int(a[0])
 		stored := 0
@@ -1005,5 +1023,133 @@ func TestDosRun(t *testing.T) {
 	if _, err := findTool("dos_run").Run(s, map[string]any{"command": "ver"}); err == nil ||
 		!strings.Contains(err.Error(), "chat window") {
 		t.Fatalf("chat window open: want an error, got %v", err)
+	}
+}
+
+// vgaState builds a VGA 0 reply: BIOS mode, registers for the given mode and
+// a palette where DAC entry i is (i, 63-i, i/2) & 63.
+func vgaState(mode byte) []byte {
+	seq := []byte{3, 1, 0x0F, 0, 6}
+	gc := []byte{0, 0, 0, 0, 0, 0, 5, 0x0F, 0xFF}
+	crtc := make([]byte, 25)
+	atc := make([]byte, 21)
+	for i := 0; i < 16; i++ {
+		atc[i] = byte(i)
+	}
+	atc[0x10], atc[0x12] = 1, 0x0F
+	switch mode {
+	case 0x12: // 640x480x16
+		// 479 = 1DFh: low 8 bits in 12h, bit 8 in CRTC 7 bit 1
+		crtc[1], crtc[0x12], crtc[7], crtc[9], crtc[0x13], crtc[0x17] = 0x4F, 0xDF, 0x3E, 0x40, 0x28, 0xE3
+	case 0x13: // 320x200x256 chain 4
+		seq[4] = 0x0E
+		gc[5] = 0x40
+		crtc[1], crtc[0x12], crtc[7], crtc[9], crtc[0x13], crtc[0x14], crtc[0x17] = 0x4F, 0x8F, 0x1F, 0x41, 0x28, 0x40, 0xA3
+		atc[0x10] = 0x41
+	case 0x58: // "mode X" 320x240: unchained
+		seq[4] = 0x06
+		gc[5] = 0x40
+		crtc[1], crtc[0x12], crtc[7], crtc[9], crtc[0x13], crtc[0x17] = 0x4F, 0xDF, 0x3E, 0x41, 0x28, 0xE3
+		crtc[7] &^= 0x40
+		atc[0x10] = 0x41
+	case 4:
+		atc[0], atc[1], atc[2], atc[3] = 0, 3, 5, 7
+	}
+	d := []byte{mode, 0x63}
+	d = append(d, seq...)
+	d = append(d, gc...)
+	d = append(d, crtc...)
+	d = append(d, atc...)
+	for i := 0; i < 256; i++ {
+		d = append(d, byte(i)&63, byte(63-i)&63, byte(i/2)&63)
+	}
+	return d
+}
+
+func dacRGB(i int) color.RGBA {
+	c := func(v int) uint8 { v &= 63; return uint8(v<<2 | v>>4) }
+	return color.RGBA{c(i), c(63 - i), c(i / 2), 255}
+}
+
+func TestScreenshot(t *testing.T) {
+	f := newFakeAgent(t)
+	for p := 0; p < 4; p++ {
+		f.planes[p] = make([]byte, 65536)
+	}
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	a, err := s.Get("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.Screenshot(); err == nil {
+		t.Fatal("old agent without VGA: want an error")
+	}
+
+	// 640x480x16: pixel (9,1) colour 0b1010 = 10 -> attribute 10 -> DAC 10
+	f.mu.Lock()
+	f.vga = vgaState(0x12)
+	f.planes[1][80+1] = 0x40 // x=9 -> byte 1, bit 6
+	f.planes[3][80+1] = 0x40
+	f.mu.Unlock()
+	img, what, err := a.Screenshot()
+	if err != nil || img.Bounds().Dx() != 640 || img.Bounds().Dy() != 480 {
+		t.Fatalf("mode 12h: %v %v %v", img.Bounds(), what, err)
+	}
+	if img.RGBAAt(9, 1) != dacRGB(10) || img.RGBAAt(8, 1) != dacRGB(0) {
+		t.Fatalf("mode 12h pixel: %v", img.RGBAAt(9, 1))
+	}
+
+	// 320x200x256 chain 4: linear, pixel (5,2) = 200
+	f.mu.Lock()
+	f.vga = vgaState(0x13)
+	f.mem[0xA0000+2*320+5] = 200
+	f.mu.Unlock()
+	img, _, err = a.Screenshot()
+	if err != nil || img.Bounds().Dx() != 320 || img.Bounds().Dy() != 200 || img.RGBAAt(5, 2) != dacRGB(200) {
+		t.Fatalf("mode 13h: %v %v", img.Bounds(), err)
+	}
+
+	// mode X 320x240: pixel (6,3) is plane 2, byte 3*80+1
+	f.mu.Lock()
+	f.vga = vgaState(0x58)
+	f.planes[2][3*80+1] = 77
+	f.mu.Unlock()
+	img, _, err = a.Screenshot()
+	if err != nil || img.Bounds().Dy() != 240 || img.RGBAAt(6, 3) != dacRGB(77) {
+		t.Fatalf("mode X: %v %v", img.Bounds(), err)
+	}
+
+	// CGA 320x200x4: odd line 1 at 2000h, pixel (1,1) = 2 -> attribute 5
+	f.mu.Lock()
+	f.vga = vgaState(4)
+	f.mem[0xB8000+0x2000] = 0x20 // pixels 0..3 = 00 10 00 00
+	f.mu.Unlock()
+	img, _, err = a.Screenshot()
+	if err != nil || img.Bounds().Dx() != 320 || img.RGBAAt(1, 1) != dacRGB(5) {
+		t.Fatalf("CGA: %v %v", img.Bounds(), err)
+	}
+
+	// text mode: refused, and the MCP tool returns an image
+	f.mu.Lock()
+	f.vga = vgaState(3)
+	f.mu.Unlock()
+	if _, _, err := a.Screenshot(); err == nil {
+		t.Fatal("text mode: want an error")
+	}
+	f.mu.Lock()
+	f.vga = vgaState(0x13)
+	f.mu.Unlock()
+	old := os.Getenv("XDG_CONFIG_HOME")
+	os.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	defer os.Setenv("XDG_CONFIG_HOME", old)
+	pic, text, err := findTool("dos_screenshot").Image(s, map[string]any{})
+	if err != nil || !bytes.HasPrefix(pic, []byte("\x89PNG")) || !strings.Contains(text, "320x200") ||
+		!strings.Contains(text, "saved as") {
+		t.Fatalf("tool: %q %v", text, err)
+	}
+	cfg, _ := png.DecodeConfig(bytes.NewReader(pic))
+	if cfg.Width != 640 || cfg.Height != 400 {
+		t.Fatalf("default scale 2: %dx%d", cfg.Width, cfg.Height)
 	}
 }

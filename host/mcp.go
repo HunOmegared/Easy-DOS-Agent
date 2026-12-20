@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -147,6 +148,17 @@ func handleMCP(s *Selector, req rpcRequest, logger *log.Logger) (any, *rpcError)
 			p.Arguments = map[string]any{}
 		}
 		logger.Printf("%s %v", p.Name, p.Arguments)
+		if t.Image != nil {
+			pic, text, err := t.Image(s, p.Arguments)
+			if err != nil {
+				logger.Printf("%s failed: %v", p.Name, err)
+				return map[string]any{"content": []any{map[string]any{"type": "text", "text": "Error: " + err.Error()}},
+					"isError": true}, nil
+			}
+			return map[string]any{"content": []any{
+				map[string]any{"type": "image", "data": base64.StdEncoding.EncodeToString(pic), "mimeType": "image/png"},
+				map[string]any{"type": "text", "text": text}}}, nil
+		}
 		text, err := t.Run(s, p.Arguments)
 		if err != nil {
 			logger.Printf("%s failed: %v", p.Name, err)

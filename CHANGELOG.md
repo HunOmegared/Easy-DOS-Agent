@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.3 (2026-12-20)
+
+* **Pictures of graphics screens:** `dos_screenshot` / `edahost shot` (new
+  agent operation VGA: registers, palette, display memory plane by plane).
+  16-colour modes (0Dh, 0Eh, 10h, 12h), 256 colours (13h), unchained "mode X",
+  CGA modes 4-6. The picture also goes to
+  `%AppData%\EasyDOSAgent\screenshots\<machine>\`. Needs EDA.COM 0.3.
+* **`dos_run` / `edahost run`:** types a command at the prompt, waits for the
+  prompt to come back and returns what the command printed; with
+  `capture_to_file` the output is redirected to a file and read back.
 
 * Host: `dos_type` (and `edahost type`) now types text through the BIOS
   keyboard buffer and only special keys ({F10}, {UP}, {ALT+F}...) through

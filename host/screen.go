@@ -36,7 +36,7 @@ func (a *Agent) ReadScreen() (Screen, error) {
 		return Screen{}, err
 	}
 	if !v.TextMode() {
-		return Screen{Video: v}, fmt.Errorf("the screen is in graphics mode %02Xh; reading graphics is not supported yet", v.Mode)
+		return Screen{Video: v}, fmt.Errorf("the screen is in graphics mode %02Xh; use dos_screenshot (edahost shot) for a picture of it", v.Mode)
 	}
 	cols, rows := int(v.Cols), v.Rows()
 	if cols < 20 || cols > 132 || rows > 60 {
