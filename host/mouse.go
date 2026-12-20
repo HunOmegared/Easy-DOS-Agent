@@ -145,9 +145,19 @@ func (a *Agent) WaitMouse(max time.Duration) (MouseState, error) {
 // mousePackets turns a movement (screen direction: y grows downwards) into
 // PS/2 packets of at most mouseStep each, with the given buttons held.
 func mousePackets(dx, dy, buttons int) []byte {
+	return mousePacketsStep(dx, dy, buttons, mouseStep)
+}
+
+// mousePacketsStep: packets of at most step counts. Small steps (1-3) keep
+// mouse drivers from speeding the movement up (acceleration), so that a
+// game that counts the raw movement moves its pointer by just dx, dy.
+func mousePacketsStep(dx, dy, buttons, step int) []byte {
+	if step < 1 || step > 127 {
+		step = mouseStep
+	}
 	var out []byte
 	for {
-		sx, sy := clampStep(dx), clampStep(dy)
+		sx, sy := clampStep(dx, step), clampStep(dy, step)
 		py := -sy // PS/2: y grows upwards
 		b0 := byte(0x08 | buttons&7)
 		if sx < 0 {
@@ -165,19 +175,19 @@ func mousePackets(dx, dy, buttons int) []byte {
 	}
 }
 
-func clampStep(v int) int {
-	if v > mouseStep {
-		return mouseStep
+func clampStep(v, step int) int {
+	if v > step {
+		return step
 	}
-	if v < -mouseStep {
-		return -mouseStep
+	if v < -step {
+		return -step
 	}
 	return v
 }
 
 // MouseMoveBy moves by a number of mouse counts (no driver needed).
-func (a *Agent) MouseMoveBy(dx, dy, buttons int) error {
-	if err := a.SendMouse(mousePackets(dx, dy, buttons)); err != nil {
+func (a *Agent) MouseMoveBy(dx, dy, buttons, step int) error {
+	if err := a.SendMouse(mousePacketsStep(dx, dy, buttons, step)); err != nil {
 		return err
 	}
 	_, err := a.WaitMouse(3 * time.Second)
@@ -309,17 +319,21 @@ func init() {
 		Description: "Moves the DOS machine's mouse and clicks, as if a PS/2 mouse were used (works with mouse " +
 			"drivers such as CTMOUSE and with games that read the mouse themselves). Actions: state (where the " +
 			"pointer is), move (to x, y), move_by (dx, dy mouse counts, no driver needed), click, double_click, " +
-			"down, up (press or let go of a button), drag (button held from where the pointer is to x, y). " +
+			"down, up (press or let go of a button), drag (button held from where the pointer is to x, y), home " +
+			"(push the pointer into the top left corner, a known place for games with their own pointer). " +
 			"x and y are the mouse driver's coordinates: pixels in graphics modes; in text mode 8 per character " +
 			"(column 10, row 5 counted from 0 is x 80, y 40). Give x and y with click to move there first. " +
 			"Check the result with dos_screenshot or dos_screen.",
 		Params: []Param{agentParam,
-			{Name: "action", Type: "string", Description: "state, move, move_by, click, double_click, down, up or drag", Required: true},
+			{Name: "action", Type: "string", Description: "state, move, move_by, home, click, double_click, down, up or drag", Required: true},
 			{Name: "x", Type: "integer", Description: "Target x (move, drag; optional for click)."},
 			{Name: "y", Type: "integer", Description: "Target y (move, drag; optional for click)."},
 			{Name: "dx", Type: "integer", Description: "move_by: mouse counts to the right (negative: left)."},
 			{Name: "dy", Type: "integer", Description: "move_by: mouse counts down (negative: up)."},
-			{Name: "button", Type: "string", Description: "left (default), right or middle."}},
+			{Name: "button", Type: "string", Description: "left (default), right or middle."},
+			{Name: "step", Type: "integer", Description: "move_by and home: largest movement per mouse packet (1-127, " +
+				"default 40). Use 1-3 for games that draw their own pointer from the raw movement: mouse drivers " +
+				"speed up large steps, small ones arrive as they are."}},
 		Run: func(s *Selector, args map[string]any) (string, error) {
 			a, err := s.Get(str(args, "agent"))
 			if err != nil {
@@ -332,6 +346,7 @@ func init() {
 			x, hasX := num(args, "x")
 			y, hasY := num(args, "y")
 			action := strings.ToLower(str(args, "action"))
+			step, _ := num(args, "step")
 			needXY := func() error {
 				if !hasX || !hasY {
 					return fmt.Errorf("%s needs x and y", action)
@@ -370,10 +385,15 @@ func init() {
 			case "move_by":
 				dx, _ := num(args, "dx")
 				dy, _ := num(args, "dy")
-				if err := a.MouseMoveBy(dx, dy, 0); err != nil {
+				if err := a.MouseMoveBy(dx, dy, 0, step); err != nil {
 					return "", err
 				}
 				return report(fmt.Sprintf("moved by %d, %d counts", dx, dy))
+			case "home":
+				if err := a.MouseMoveBy(-2000, -2000, 0, 100); err != nil {
+					return "", err
+				}
+				return report("pushed into the top left corner")
 			case "click", "double_click":
 				where := ""
 				if hasX || hasY {
@@ -423,7 +443,7 @@ func init() {
 				}
 				return fmt.Sprintf("dragged to x %d, y %d", st.X, st.Y), nil
 			}
-			return "", fmt.Errorf("unknown action %q: state, move, move_by, click, double_click, down, up or drag", action)
+			return "", fmt.Errorf("unknown action %q: state, move, move_by, home, click, double_click, down, up or drag", action)
 		},
 	})
 }
