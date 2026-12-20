@@ -27,6 +27,55 @@ driver, and the AI app you already use. No API key and no extra hardware.
 > next to the agent. Automated tests run the real `EDA.COM` on an emulated
 > 8086.
 
+## What you need
+
+* **A DOS PC with a network card** (8088 and up, DOS 3.10 or newer for the
+  file tools), or an emulator such as 86Box, and the card's **packet
+  driver**. It usually comes on the card's driver disk, or from the
+  Crynwr collection. Examples: `NE2000.COM` for NE2000 clones, Realtek's
+  `RTSPKT.COM` for the RTL8139, `NE2000.COM` for the NE2000-compatible
+  RTL8019 (set its I/O address and IRQ with `RSET8019.EXE` first).
+* **mTCP** by M. Brutman (free, <https://www.brutman.com/mTCP/>): only its
+  `DHCP` program and configuration file are needed, so that the DOS machine
+  gets an IP address. Without mTCP, give the address with `/IP:`.
+* **A Windows PC on the same network** with `edahost.exe` (from the
+  [releases](https://github.com/HunOmegared/Easy-DOS-Agent/releases); for
+  Linux and macOS build it from source, see *Building*).
+* **An AI app that speaks MCP**, e.g. Claude Desktop. The command line works
+  without one.
+
+## Quick start
+
+1. **DOS:** copy `EDA.COM` and `CHAT.COM` to `C:\EDA`. Create a small mTCP
+   configuration file, e.g. `C:\MTCP\MTCP.CFG`:
+
+   ```
+   PACKETINT 0x60
+   HOSTNAME RETRO486
+   ```
+
+   and load everything (put these lines at the end of `AUTOEXEC.BAT` so that
+   it survives a restart):
+
+   ```
+   SET MTCPCFG=C:\MTCP\MTCP.CFG
+   C:\DRIVERS\NE2000.COM 0x60 3 0x300
+   C:\MTCP\DHCP.EXE
+   C:\EDA\EDA.COM
+   ```
+
+   The packet driver line depends on your card; `0x60` must match
+   `PACKETINT`. `EDA` prints `Listening on 192.168.x.y UDP port 6510, name
+   RETRO486`.
+2. **PC:** copy `edahost.exe` to e.g. `C:\EDA`, open a command prompt there
+   and run `edahost list`. When Windows asks whether it may use the network,
+   allow it for **private networks**. It should list your DOS machine.
+3. **AI app:** add `edahost` as an MCP server (see *With an AI app* below),
+   then **quit the app completely** (Claude Desktop: also from the tray icon)
+   and start it again.
+4. Ask: *"What is on the DOS machine's screen?"*, then try *"Watch the DOS
+   machine"* and press **both Shift keys** on the DOS machine to chat.
+
 ## DOS side
 
 1. Load the packet driver of your network card (e.g. `NE2000 0x60 3 0x300`).
@@ -111,7 +160,9 @@ menus and games with their own keyboard handler see the keys too;
 
 Special keys: `{ENTER} {ESC} {TAB} {BS} {UP} {DOWN} {LEFT} {RIGHT} {HOME}
 {END} {PGUP} {PGDN} {INS} {DEL} {F1}..{F12} {CTRL+C} {ALT+F} {SHIFT+TAB}`,
-`{{` and `}}` for braces. Keys use the US layout.
+`{{` and `}}` for braces. Without a keyboard driver the keys use the US
+layout; with KEYB loaded, text goes through the BIOS buffer in the machine's
+code page (so accented letters work) and only special keys as scan codes.
 
 ### With an AI app (MCP)
 
@@ -129,6 +180,10 @@ Config*, file `claude_desktop_config.json`):
   }
 }
 ```
+
+Write the path with doubled backslashes as above; a mistake in this file
+keeps the app from starting the server. After saving, quit the app completely
+and start it again; the Easy DOS Agent tools then appear among its tools.
 
 With more than one DOS machine, add `"-agent", "RETRO486"` before `"mcp"`, or
 let the AI pick one with the `agent` argument of each tool. Claude Code:
@@ -150,6 +205,15 @@ program is running. Type, press Enter, the answer appears in the window; Esc
 closes it and puts the screen back. The program underneath waits meanwhile.
 `CHAT` does the same from the command line. The bottom of the window shows
 whether the AI is listening right now.
+
+To start, tell the AI on the PC something like *"watch the DOS machine"*; to
+stop, type `stop` in the chat window (the AI is asked to stop on `stop`,
+`bye` or `vége`). Let only one AI chat listen at a time: a message goes to
+whichever asks first.
+
+The window opens only in 80x25 text mode (not in graphics modes or 43/50-line
+modes). While it is open the agent takes the keyboard, also from programs with
+their own keyboard handler, and hides the hardware cursor.
 
 `dos_wait_message` waits at most 55 seconds per call (Claude Desktop stops a
 tool call after about a minute); the AI simply calls it again. The AI can look at the machine and
@@ -175,6 +239,27 @@ compared. File operations need DOS 3.10 or newer.
 
 Windows may ask once whether `edahost` may use the network: allow it for
 private networks.
+
+## Troubleshooting
+
+* **`edahost list` finds nothing:** check that `EDA` printed `Listening on`;
+  allow `edahost` in the Windows firewall (private network); the PC and the
+  DOS machine must be on the same network. 86Box with SLiRP networking: the
+  agent calls home by itself (see *Behind NAT*).
+* **`No packet driver found`:** load the card's packet driver first, with the
+  same interrupt as `PACKETINT` (usually `0x60`).
+* **The machine has a strange name such as `_ASSIGNED`:** an `EDA.COM` from
+  before 0.2 misread the mTCP file; update it.
+* **The AI app does not show the tools:** check the JSON file (commas,
+  doubled backslashes, the path of `edahost.exe`) and restart the app
+  completely.
+* **The antivirus program stops or checks `edahost.exe`:** it is new and not
+  signed; add an exception for it. The source code is in this repository.
+* **The chat window does not open:** text mode 80x25 only; some games and
+  demos take the keyboard completely. The bottom line of the window says
+  whether the AI is listening; if not, ask it on the PC.
+* **`EDA /U` says an early test version is in memory:** remove it once with
+  the `EDA.COM` it was loaded from.
 
 ## Building
 
