@@ -913,3 +913,97 @@ func TestListSingleFile(t *testing.T) {
 		t.Fatalf("single file: %q %v", out, err)
 	}
 }
+
+// fakeShell lets the fake agent act like COMMAND.COM: keys typed into the
+// BIOS buffer are echoed after the prompt; Enter prints the output of shell
+// and a new prompt.
+func (f *fakeAgent) startShell(t *testing.T, prompt string, shell func(cmd string) []string) {
+	f.drain = true
+	row := 0
+	line := ""
+	f.text(row, prompt)
+	f.setCursor(row, len(prompt))
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			f.mu.Lock()
+			keys := f.keys
+			f.keys = nil
+			for _, k := range keys {
+				c := byte(k)
+				if c != 13 {
+					line += string(rune(c))
+					f.textLocked(row, prompt+line)
+					f.setCursorLocked(row, len(prompt)+len(line))
+					continue
+				}
+				out := shell(line)
+				line = ""
+				for _, o := range out {
+					row++
+					f.textLocked(row, o)
+				}
+				row++
+				f.textLocked(row, prompt)
+				f.setCursorLocked(row, len(prompt))
+			}
+			f.mu.Unlock()
+		}
+	}()
+}
+
+func (f *fakeAgent) setCursor(row, col int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.setCursorLocked(row, col)
+}
+
+func (f *fakeAgent) setCursorLocked(row, col int) { f.mem[0x450], f.mem[0x451] = byte(col), byte(row) }
+
+func (f *fakeAgent) textLocked(row int, s string) {
+	for i := 0; i < 80; i++ {
+		o := 0xB8000 + (row*80+i)*2
+		f.mem[o], f.mem[o+1] = ' ', 7
+	}
+	for i, r := range []byte(s) {
+		o := 0xB8000 + (row*80+i)*2
+		f.mem[o] = r
+	}
+}
+
+func TestDosRun(t *testing.T) {
+	f := newFakeAgent(t)
+	f.kbc = true
+	for i := 0; i < 25; i++ {
+		f.textLocked(i, "")
+	}
+	f.startShell(t, `C:\>`, func(cmd string) []string {
+		if cmd == "ver" {
+			return []string{"", "MS-DOS Version 6.22", ""}
+		}
+		return []string{"Bad command or file name"}
+	})
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	out, err := findTool("dos_run").Run(s, map[string]any{"command": "ver", "timeout_s": 5.0})
+	if err != nil || out != "MS-DOS Version 6.22" {
+		t.Fatalf("dos_run ver: %q %v", out, err)
+	}
+	out, err = findTool("dos_run").Run(s, map[string]any{"command": "xyz", "timeout_s": 5.0})
+	if err != nil || out != "Bad command or file name" {
+		t.Fatalf("dos_run xyz: %q %v", out, err)
+	}
+	f.mu.Lock()
+	f.textLocked(10, "  Easy DOS Agent - chat with the AI  ")
+	f.mu.Unlock()
+	if _, err := findTool("dos_run").Run(s, map[string]any{"command": "ver"}); err == nil ||
+		!strings.Contains(err.Error(), "chat window") {
+		t.Fatalf("chat window open: want an error, got %v", err)
+	}
+}

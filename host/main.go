@@ -26,7 +26,9 @@ Commands:
   list                     find the DOS machines on the network
   info                     agent and DOS version
   screen                   print the text screen
-  type "text{ENTER}"       type on the DOS keyboard (keyboard controller if there is one)
+  run "command"            run a DOS command at the prompt, print its output
+  type "text{ENTER}"       type: text through the BIOS buffer, special keys through the controller
+  typekbd "text"           type everything as scan codes through the keyboard controller
   typebios "text"          type through the BIOS keyboard buffer only
   peek SEG:OFF [length]    hex dump of DOS memory
   ls C:\DIR                list a directory
@@ -35,6 +37,7 @@ Commands:
   put local C:\FILE        copy a file from this PC to DOS (old one backed up)
   rm C:\FILE               delete a file (backed up first)
   mkdir C:\DIR             create a directory
+  reboot                   restart the DOS machine and wait for the agent
   mcp                      run as an MCP server on stdin/stdout (for AI agents)
 
 Options:
@@ -107,6 +110,13 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	case "reboot":
 		name = "dos_reboot"
+	case "run":
+		if len(args) < 2 {
+			fmt.Fprintln(stderr, `usage: edahost run "dir /w"`)
+			return 2
+		}
+		name = "dos_run"
+		toolArgs["command"] = strings.Join(args[1:], " ")
 	case "ls", "cat", "rm", "mkdir":
 		if len(args) != 2 {
 			fmt.Fprintf(stderr, "usage: edahost %s C:\\PATH\n", args[0])
