@@ -172,8 +172,9 @@ code page (so accented letters work) and only special keys as scan codes.
 configuration like this one. Claude Desktop on Windows keeps it in
 `%APPDATA%\Claude\claude_desktop_config.json` (open it with
 `notepad %APPDATA%\Claude\claude_desktop_config.json` from *Win+R*). In the
-app it is under *Settings > Developer > Edit Config* of the desktop app's own
-settings window, opened from the app menu, not the account settings:
+app: *Settings > Desktop app > Extensions*, section *Local MCP servers*,
+button *Edit config*. The same place shows whether `easy-dos-agent` is
+*Running*, and *View logs* shows why if it is not:
 
 ```json
 {
@@ -255,9 +256,11 @@ private networks.
   same interrupt as `PACKETINT` (usually `0x60`).
 * **The machine has a strange name such as `_ASSIGNED`:** an `EDA.COM` from
   before 0.2 misread the mTCP file; update it.
-* **The AI app does not show the tools:** check the JSON file (commas,
-  doubled backslashes, the path of `edahost.exe`) and restart the app
-  completely.
+* **The AI app does not show the tools:** Claude Desktop shows under
+  *Settings > Desktop app > Extensions > Local MCP servers* whether
+  `easy-dos-agent` is running, and *View logs* tells why not. Check the JSON
+  file (commas, doubled backslashes, the path of `edahost.exe`) and restart
+  the app completely.
 * **The antivirus program stops or checks `edahost.exe`:** it is new and not
   signed; add an exception for it. The source code is in this repository.
 * **The chat window does not open:** text mode 80x25 only; some games and

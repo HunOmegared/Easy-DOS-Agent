@@ -100,15 +100,13 @@ vedd fel kivételnek. A program forráskódja nyilvános ebben a repóban.
 
 ### 3. A Claude Desktopban
 
-1. Nyisd meg a `claude_desktop_config.json` fájlt. A legegyszerűbb: nyomd
-   meg a **Windows + R** billentyűket, írd be, hogy
+1. Nyisd meg a `claude_desktop_config.json` fájlt. A Claude Desktopban:
+   **Settings → Desktop app → Extensions**, ott a **Local MCP servers**
+   résznél az **Edit config** gomb.
+
+   Másik út: nyomd meg a **Windows + R** billentyűket, írd be, hogy
    `notepad %APPDATA%\Claude\claude_desktop_config.json`, és nyomj Entert.
    (Ha a Jegyzettömb azt kérdezi, létrehozza-e a fájlt, mondj igent.)
-
-   Ugyanez a programon belül is elérhető, de **nem** a fiókod beállításai
-   között: a Claude Desktop saját beállításablakát a program menüjéből kell
-   megnyitni („Settings…”), ott a **Developer** fülön van az **Edit Config**
-   gomb.
 2. Írd bele ezt (ha már van benne más is, az `"easy-dos-agent"` részt tedd a
    többi mellé az `mcpServers` alá):
 
@@ -127,7 +125,10 @@ vedd fel kivételnek. A program forráskódja nyilvános ebben a repóban.
    hiba van, a program nem indítja el az EDA-t.
 3. Mentsd el, és **lépj ki teljesen** a Claude Desktopból, a tálcán lévő
    ikonnal is. Aztán indítsd újra.
-4. Kérdezd meg: *„Mi van a DOS-os gép képernyőjén?”*
+4. Ellenőrzés: **Settings → Desktop app → Extensions** alatt, a **Local MCP
+   servers** listában ott kell lennie az `easy-dos-agent`-nek, zöld
+   **Running** felirattal. Ha nem fut, a **View logs** gomb megmutatja, miért.
+5. Kérdezd meg: *„Mi van a DOS-os gép képernyőjén?”*
 
 Más AI-programok (Claude Code, Cursor, VS Code, LM Studio stb.) is tudnak
 ilyen „stdio” MCP-szervert indítani. A beállítás náluk is hasonló: a
@@ -233,9 +234,11 @@ A 86Box SLiRP hálózatában a DOS-os gép egy virtuális router mögött van
   `0x60`).
 - **A gép neve furcsa, például `_ASSIGNED`:** 0.2 előtti EDA.COM-ot
   használsz, frissítsd.
-- **A Claude Desktop nem mutatja az eszközöket:** ellenőrizd a JSON-fájlt
-  (vesszők, dupla visszaperjelek, az `edahost.exe` helye), és indítsd újra a
-  programot teljesen, a tálcáról is kilépve.
+- **A Claude Desktop nem mutatja az eszközöket:** nézd meg a **Settings →
+  Desktop app → Extensions → Local MCP servers** résznél, fut-e az
+  `easy-dos-agent` („Running”); ha nem, a **View logs** megmutatja a hibát.
+  Ellenőrizd a JSON-fájlt (vesszők, dupla visszaperjelek, az `edahost.exe`
+  helye), és indítsd újra a programot teljesen, a tálcáról is kilépve.
 - **A víruskereső megállítja az `edahost.exe`-t:** vedd fel kivételnek.
 - **Nem nyílik meg a chatablak:** csak 80×25-ös szöveges módban működik, és
   néhány játék vagy demó teljesen elveszi a billentyűzetet.
