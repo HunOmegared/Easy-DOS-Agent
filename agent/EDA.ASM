@@ -74,6 +74,10 @@ save_sp   dw    0
 host_mode db    0               ; 1 = /HOST given: call home with beacons
 beacon_due db   0
 has_kbc   db    0               ; 1 = AT keyboard controller: SCAN can inject
+nosti     db    1               ; requests run with interrupts off (DOS extenders)
+old67     dd    0               ; INT 67h (EMS/VCPI), 0 = not hooked
+hold      dw    0               ; ticks to keep quiet: a DOS extender is starting
+HOLDTICKS equ   182             ; 10 seconds
 sq_head   db    0               ; scan code queue (ring of SQSIZE bytes)
 sq_tail   db    0
 sq        times SQSIZE db 0
@@ -283,6 +287,8 @@ receiver:
         mov     byte [cs:rmode],0
         cmp     byte [cs:ready],1
         jne     .drop
+        cmp     word [cs:hold],0                ; a DOS extender is starting
+        jne     .drop
         cmp     byte [cs:rx_state],0            ; our buffer busy: the frame
         jne     .direct                         ; can still go to a client
         cmp     cx,RXMAX
@@ -445,6 +451,14 @@ int08:
         jnz     .noboot
         jmp     do_reboot
 .noboot:
+        cmp     word [cs:hold],0                ; a DOS extender is starting:
+        je      .nohold                         ; no network work until it runs
+        dec     word [cs:hold]
+        cmp     byte [cs:rx_state],2
+        jne     .q
+        mov     byte [cs:rx_state],0            ; drop what came meanwhile
+.q:     iret
+.nohold:
         push    ax
         xor     ah,ah                           ; AH = 1 if there is work
         cmp     byte [cs:rx_state],1
@@ -533,8 +547,10 @@ run_work:
         mov     ds,ax
         mov     es,ax
         cld
+        cmp     byte [nosti],0                  ; /NOSTI: no nested interrupts
+        jne     .w                              ; (DOS extenders)
         sti
-        call    work
+.w:     call    work
         cli
         pop     es
         pop     ds
@@ -587,7 +603,10 @@ int13:
 ;  INT 2Fh: installation check. AH=MUXID AL=0 -> AL=FFh BX='DA' ES=segment
 ; ----------------------------------------------------------------------------
 int2f:
-        cmp     ah,MUXID
+        cmp     ax,1687h                        ; DPMI: an extender is starting
+        jne     .mux
+        mov     word [cs:hold],HOLDTICKS
+.mux:   cmp     ah,MUXID
         jne     .chain
         cmp     al,1
         je      .put
@@ -712,7 +731,8 @@ overlay:
         cmp     al,3
         je      .seg
 .no:    ret
-.seg:   mov     [ov_seg],si
+.seg:   sti                                     ; the window needs the keyboard
+        mov     [ov_seg],si
         mov     [ov_off],dx
         mov     byte [ov_open],1
         push    ds                              ; save the screen
@@ -810,6 +830,18 @@ overlay:
         ret
 
 ; ----------------------------------------------------------------------------
+;  A DOS extender is starting: it asks VCPI for the protected mode interface
+;  (INT 67h AX=DE01h) or DPMI for the mode switch entry (INT 2Fh AX=1687h).
+;  The network side keeps quiet for a while then: sending a reply while the
+;  extender sets itself up crashed Pirates! Gold (X32) on a real 486.
+; ----------------------------------------------------------------------------
+int67:
+        cmp     ax,0DE01h
+        jne     .chain
+        mov     word [cs:hold],HOLDTICKS
+.chain: jmp     far [cs:old67]
+
+; ----------------------------------------------------------------------------
 ;  detach (INT 2Fh AX=E7FEh): the resident agent takes itself out, so EDA /U
 ;  of any later version can remove any version that has this call, whatever
 ;  its memory layout. STABLE INTERFACE - keep it as it is in every version.
@@ -855,7 +887,12 @@ detach:
         mov     bx,2Fh*4
         call    .mine
         jne     .out
-        mov     bl,[pktvec]
+        cmp     word [old67+2],0                ; INT 67h too, if hooked
+        je      .p
+        mov     bx,67h*4
+        call    .mine
+        jne     .out
+.p:     mov     bl,[pktvec]
         xor     bh,bh
         shl     bx,1
         shl     bx,1
@@ -883,6 +920,12 @@ detach:
         mov     si,old2f
         mov     di,2Fh*4
         call    .back
+        cmp     word [old67+2],0
+        je      .p2
+        mov     si,old67
+        mov     di,67h*4
+        call    .back
+.p2:
         mov     si,pkt_real
         mov     bl,[pktvec]
         xor     bh,bh
@@ -2355,6 +2398,10 @@ op_scan:
 feed_keys:
         cmp     byte [has_kbc],0
         je      .r
+        mov     bl,[sq_head]                    ; nothing queued: stay as we are
+        cmp     bl,[sq_tail]
+        je      .r
+        sti                                     ; INT 9 must take each code
         mov     cx,FEEDMAX
 .next:  mov     bl,[sq_head]
         cmp     bl,[sq_tail]
@@ -2791,6 +2838,19 @@ init:
         mov     al,[pktvec]
         mov     ah,25h
         int     21h
+        mov     ax,3567h                        ; EMS/VCPI there (EMM386)?
+        int     21h
+        mov     ax,es
+        or      ax,ax
+        jz      .no67
+        mov     [old67],bx
+        mov     [old67+2],es
+        push    cs
+        pop     es
+        mov     dx,int67
+        mov     ax,2567h
+        int     21h
+.no67:
 
         mov     es,[2Ch]                        ; free the environment
         mov     ah,49h
@@ -2985,6 +3045,9 @@ parse_cmdline:                                  ; CF=1 on a bad option
         mov     di,k_kbdbios
         call    match
         jnc     .kbdbios
+        mov     di,k_nosti
+        call    match
+        jnc     .nosti
         lodsb
         cmp     al,'U'
         je      .u
@@ -3016,6 +3079,8 @@ parse_cmdline:                                  ; CF=1 on a bad option
         jmp     .loop
 .kbdbios:
         mov     byte [kbd_bios],1
+        jmp     .loop
+.nosti: mov     byte [nosti],1
         jmp     .loop
 .host:  mov     di,host_ip
         call    parse_ip
@@ -3465,6 +3530,7 @@ k_port    db    'PORT:',0
 k_int     db    'INT:',0
 k_host    db    'HOST:',0
 k_kbdbios db    'KBD:BIOS',0
+k_nosti   db    'NOSTI',0
 kbd_bios  db    0
 k_env     db    'MTCPCFG='
 k_env2    db    'MTCP_CFG='

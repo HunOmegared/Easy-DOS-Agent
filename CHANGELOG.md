@@ -7,6 +7,13 @@
   16-colour modes (0Dh, 0Eh, 10h, 12h), 256 colours (13h), unchained "mode X",
   CGA modes 4-6. The picture also goes to
   `%AppData%\EasyDOSAgent\screenshots\<machine>\`. Needs EDA.COM 0.3.
+* **Games with DOS extenders:** sending replies while an extender started
+  crashed Pirates! Gold (X32) on the real Integra, and so did taking requests
+  with interrupts enabled. Now requests run with interrupts off (on only for
+  the chat window and for typing scan codes), and when a program asks for
+  protected mode (VCPI INT 67h DE01h, DPMI INT 2Fh 1687h) the agent keeps
+  quiet for 10 seconds. Found step by step with `dos_debug_vga` (also sends
+  junk broadcasts to test the network driver alone).
 * SVGA 256-colour screens larger than 64 KB (e.g. 640x480, mode 5Fh on Cirrus
   and Paradise cards): read bank by bank through GC 9, the program's bank is
   put back. First tried on Pirates! Gold on the Amstrad Integra (Cirrus 5430).

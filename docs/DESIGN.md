@@ -55,6 +55,18 @@ makes. When the agent's buffer is busy (a file request waits for DOS), frames
 go straight into the program's buffer, so its traffic never stops. The agent
 calls the real driver with a far call, not through the interrupt.
 
+### DOS extenders
+
+Requests are handled from the timer interrupt. Under a DOS extender that
+interrupt is reflected from protected mode to real mode, so the agent must not
+let other interrupts nest into it: requests run with interrupts off (they are
+enabled only for the chat window, which waits for keys, and while scan codes
+are fed to the keyboard controller). While an extender starts, even sending a
+reply crashed one (X32, Pirates! Gold, on an Am5x86 with an RTL8139): the
+agent hooks INT 67h and INT 2Fh, and when a program asks VCPI for the
+protected mode interface (DE01h) or DPMI for the mode switch entry (1687h) it
+takes no frames and sends nothing for 10 seconds.
+
 ### Chat window
 
 Both Shift keys held together (seen in the BIOS shift flags on the timer

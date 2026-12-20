@@ -246,7 +246,8 @@ func (a *Agent) callOnce(op byte, args []byte) (reply, error) {
 			}
 		}
 	}
-	return reply{}, fmt.Errorf("%w from the agent at %s", errNoAnswer, a.Addr)
+	return reply{}, fmt.Errorf("%w from the agent at %s (if a program was just started on the DOS machine, "+
+		"the agent keeps quiet for 10 seconds while a DOS extender starts; try again then)", errNoAnswer, a.Addr)
 }
 
 func (a *Agent) Hello() (Hello, error) {

@@ -1174,6 +1174,7 @@ def main():
     test_overlay()
     test_cross_build_remove()
     test_vga()
+    test_extender_hold()
 
     print("\n%d failure(s)" % failures)
     return failures
@@ -1291,6 +1292,38 @@ def test_vga():
           d[4:] == v.svga[0x10000 + 0x100:0x10000 + 0x100 + 1200] and v.gc[9] == 3)
     r = call(b"\x02", 902)
     check("VGA unknown sub-operation: bad arguments", r is not None and r[2] == 2)
+
+
+def test_extender_hold():
+    """A DOS extender starting (VCPI DE01h, DPMI 1687h): the agent keeps quiet for 10 s."""
+    m = Machine(b"PACKETINT 0x60\r\nipaddr 192.168.1.50\r\nHOSTNAME x\r\n")
+    m.run_com(PROG_SEG, b"")
+    check("INT 67h hooked (EMS/VCPI present)", m.vectors[0x67][0] == PROG_SEG)
+    hip = [k for k, h in m.handles.items() if h[0] == b"\x08\x00"][0]
+    seq = [700]
+
+    def hello():
+        seq[0] += 1
+        m.sent.clear()
+        m.deliver(udp_frame(req(1, seq[0], b"")), hip)
+        m.tick()
+        return parse_reply(m.sent[0]) if m.sent else None
+
+    check("before: HELLO answered", hello() is not None)
+    for ax, vec, what in ((0xDE01, 0x67, "VCPI DE01h"), (0x1687, 0x2F, "DPMI 1687h")):
+        seg, off = m.vectors[vec]
+        m.call_far(seg, off, {UC_X86_REG_AX: ax}, interrupt=True)
+        quiet = hello() is None
+        for _ in range(170):
+            m.tick()
+        still = hello() is None
+        for _ in range(15):
+            m.tick()
+        back = hello() is not None
+        check("%s: quiet at once and after 9 s, answers after 10 s" % what, quiet and still and back)
+    seg, off = m.vectors[0x67]
+    m.call_far(seg, off, {UC_X86_REG_AX: 0xDE0C}, interrupt=True)
+    check("other VCPI calls (DE0Ch, mode switches) do not make it quiet", hello() is not None)
 
 
 def symbols():
