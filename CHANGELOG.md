@@ -7,6 +7,9 @@
   16-colour modes (0Dh, 0Eh, 10h, 12h), 256 colours (13h), unchained "mode X",
   CGA modes 4-6. The picture also goes to
   `%AppData%\EasyDOSAgent\screenshots\<machine>\`. Needs EDA.COM 0.3.
+* SVGA 256-colour screens larger than 64 KB (e.g. 640x480, mode 5Fh on Cirrus
+  and Paradise cards): read bank by bank through GC 9, the program's bank is
+  put back. First tried on Pirates! Gold on the Amstrad Integra (Cirrus 5430).
 * **`dos_run` / `edahost run`:** types a command at the prompt, waits for the
   prompt to come back and returns what the command printed; with
   `capture_to_file` the output is redirected to a file and read back.

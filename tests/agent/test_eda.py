@@ -1187,7 +1187,8 @@ class FakeVGA:
         self.mu = mu
         self.misc = 0x63
         self.seq = [3, 1, 0x0F, 0, 6]
-        self.gc = [0, 0, 0, 0, 0, 0, 5, 0x0F, 0xFF]
+        self.gc = [0, 0, 0, 0, 0, 0, 5, 0x0F, 0xFF, 0, 0, 0]
+        self.svga = None                    # SVGA memory behind GC 9 banks (4 KB units)
         self.crtc = [i * 3 & 0xFF for i in range(25)]
         self.atc = [i for i in range(16)] + [1, 0, 0x0F, 0, 0]
         self.dac = bytes((i * 5) & 0x3F for i in range(768))
@@ -1199,6 +1200,9 @@ class FakeVGA:
 
     def show(self):
         if self.seq[4] & 8:                 # chain 4: A000h is linear, the planes are not shown
+            if self.svga is not None:
+                b = self.gc[9] * 4096
+                self.mu.mem_write(0xA0000, bytes(self.svga[b:b + 0x10000]).ljust(0x10000, b"\0"))
             return
         self.mu.mem_write(0xA0000, self.planes[self.gc[4] & 3])
 
@@ -1206,7 +1210,7 @@ class FakeVGA:
         if port == 0x3C4: return self.si
         if port == 0x3C5: return self.seq[self.si] if self.si < 5 else 0
         if port == 0x3CE: return self.gi
-        if port == 0x3CF: return self.gc[self.gi] if self.gi < 9 else 0
+        if port == 0x3CF: return self.gc[self.gi] if self.gi < 12 else 0
         if port == 0x3D4: return self.ci
         if port == 0x3D5: return self.crtc[self.ci] if self.ci < 25 else 0
         if port == 0x3CC: return self.misc
@@ -1230,8 +1234,9 @@ class FakeVGA:
         elif port == 0x3C5: self.seq[self.si] = v
         elif port == 0x3CE: self.gi = v
         elif port == 0x3CF:
-            self.gc[self.gi] = v
-            if self.gi == 4:
+            if self.gi < 12:
+                self.gc[self.gi] = v
+            if self.gi in (4, 9):
                 self.show()
         elif port == 0x3D4: self.ci = v
         elif port == 0x3D5: self.crtc[self.ci] = v
@@ -1265,9 +1270,9 @@ def test_vga():
 
     r = call(b"\x00", 900)
     d = r[3] if r else b""
-    ok = (len(d) == 1 + 1 + 5 + 9 + 25 + 21 + 768 and d[0] == 0x12 and d[1] == 0x63
-          and list(d[2:7]) == v.seq and list(d[7:16]) == v.gc and list(d[16:41]) == v.crtc
-          and list(d[41:62]) == v.atc and d[62:] == v.dac)
+    ok = (len(d) == 1 + 1 + 5 + 9 + 25 + 21 + 768 + 3 and d[0] == 0x12 and d[1] == 0x63
+          and list(d[2:7]) == v.seq and list(d[7:16]) == v.gc[:9] and list(d[16:41]) == v.crtc
+          and list(d[41:62]) == v.atc and d[62:830] == v.dac and list(d[830:]) == v.gc[9:12])
     check("VGA state: mode, misc, sequencer, GC, CRTC, attribute, DAC", ok)
     check("VGA state: index registers and DAC write index put back",
           (v.si, v.gi, v.ci, v.ai & 0x3F, v.aff, v.dac_state, v.dac_w) == (2, 8, 0x0E, 0x31, 0, 0, 0x40))
@@ -1277,6 +1282,13 @@ def test_vga():
     d = r[3] if r else b""
     check("VGA plane 2 read at A000:1000", d[4:] == v.planes[2][0x1000:0x1000 + 1000])
     check("VGA plane read: read map, read mode and GC index put back", (v.gc[4], v.gc[5], v.gi) == (1, 0x0A, 8))
+    v.seq[4], v.gc[9] = 0x0E, 3                         # SVGA, chain 4; the game's bank is 3
+    v.svga = bytes((i * 13 + i // 4096) & 0xFF for i in range(320 * 1024))
+    v.show()
+    r = call(b"\x01\xFF" + struct.pack("<HH", 0x100, 1200) + b"\x10", 903)
+    d = r[3] if r else b""
+    check("SVGA read through bank 16 (64 KB), GC 9 = 3 put back",
+          d[4:] == v.svga[0x10000 + 0x100:0x10000 + 0x100 + 1200] and v.gc[9] == 3)
     r = call(b"\x02", 902)
     check("VGA unknown sub-operation: bad arguments", r is not None and r[2] == 2)
 

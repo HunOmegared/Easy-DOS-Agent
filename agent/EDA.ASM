@@ -1606,8 +1606,9 @@ op_peek:
 ;  every index register touched is put back, interrupts are off meanwhile.
 ;  VGA 0: state = BIOS mode, misc output, sequencer 0-4, graphics controller
 ;         0-8, CRTC 0-24, attribute controller 0-20, DAC 768 bytes
-;  VGA 1, plane, offset, length: bytes from A000:offset with the read map set
-;         to plane (FFh: leave it, for chain-4 256-colour modes); read mode 0
+;  VGA 1, plane, offset, length[, bank]: bytes from A000:offset with the read
+;         map set to plane (FFh: leave it, for chain-4 256-colour modes); read
+;         mode 0; bank (SVGA, GC 9 on Cirrus/Paradise; FFh: leave it)
 ; ----------------------------------------------------------------------------
 op_vga:
         cmp     word [req_len],6+1
@@ -1690,7 +1691,22 @@ op_vga:
         mov     al,bh
         dec     al
         out     dx,al
-.done:  sti
+.done:  mov     dx,3CEh                         ; SVGA: GC 9-0Bh (bank registers
+        in      al,dx                           ; on Cirrus and Paradise)
+        mov     ah,al
+        mov     cl,9
+.ext:   mov     al,cl
+        out     dx,al
+        inc     dx
+        in      al,dx
+        dec     dx
+        stosb
+        inc     cl
+        cmp     cl,0Ch
+        jb      .ext
+        mov     al,ah
+        out     dx,al
+        sti
         jmp     reply
 .regs:  in      al,dx                           ; DX index port, CX registers
         mov     ah,al                           ; from 0, index put back
@@ -1708,7 +1724,11 @@ op_vga:
         ret
 .plane: cmp     word [req_len],6+6
         jb      bad_args
-        mov     bl,[si+1]                       ; plane
+        mov     bh,0FFh                         ; bank: none
+        cmp     word [req_len],6+7
+        jb      .nob
+        mov     bh,[si+6]                       ; SVGA bank (GC 9), FFh: none
+.nob:   mov     bl,[si+1]                       ; plane
         mov     ax,[si+2]                       ; offset
         mov     cx,[si+4]                       ; length
         cmp     cx,MAXPEEK
@@ -1736,16 +1756,34 @@ op_vga:
         in      al,dx
         push    ax                              ; GC 4 (read map)
         cmp     bl,0FFh
-        je      .copy
+        je      .bank
         mov     al,bl
         and     al,3
+        out     dx,al
+.bank:  dec     dx
+        mov     al,9
+        out     dx,al
+        inc     dx
+        in      al,dx
+        push    ax                              ; GC 9 (SVGA bank)
+        cmp     bh,0FFh
+        je      .copy
+        mov     al,bh
         out     dx,al
 .copy:  push    ds
         mov     ax,0A000h
         mov     ds,ax
         rep     movsb
         pop     ds
-        dec     dx                              ; restore GC 4, 5 and the index
+        dec     dx                              ; restore GC 9, 4, 5, the index
+        mov     al,9
+        out     dx,al
+        inc     dx
+        pop     ax
+        cmp     bh,0FFh
+        je      .nob9
+        out     dx,al
+.nob9:  dec     dx
         mov     al,4
         out     dx,al
         inc     dx

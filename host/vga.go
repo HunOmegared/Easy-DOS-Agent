@@ -26,13 +26,15 @@ const opVGA = 15
 
 // VGAState is what VGA 0 returns.
 type VGAState struct {
-	Mode byte // BIOS video mode (0040:0049)
-	Misc byte
-	Seq  [5]byte
-	GC   [9]byte
-	CRTC [25]byte
-	ATC  [21]byte
-	DAC  [768]byte
+	Mode   byte // BIOS video mode (0040:0049)
+	Misc   byte
+	Seq    [5]byte
+	GC     [9]byte
+	CRTC   [25]byte
+	ATC    [21]byte
+	DAC    [768]byte
+	Ext    [3]byte // GC 9-0Bh: SVGA bank registers on Cirrus and Paradise (newer agents only)
+	HasExt bool
 }
 
 // VGAState reads the VGA registers and the palette.
@@ -52,13 +54,22 @@ func (a *Agent) VGAState() (VGAState, error) {
 	d = d[copy(st.GC[:], d):]
 	d = d[copy(st.CRTC[:], d):]
 	d = d[copy(st.ATC[:], d):]
-	copy(st.DAC[:], d)
+	d = d[copy(st.DAC[:], d):]
+	if len(d) >= 3 {
+		copy(st.Ext[:], d)
+		st.HasExt = true
+	}
 	return st, nil
 }
 
 // VGARead reads n bytes of display memory from A000:off, from one plane
 // (0-3) or as the CPU sees it (plane 0xFF).
 func (a *Agent) VGARead(plane byte, off, n int) ([]byte, error) {
+	return a.vgaRead(plane, 0xFF, off, n)
+}
+
+// vgaRead is VGARead with an SVGA bank (GC 9; 0xFF: leave it as it is).
+func (a *Agent) vgaRead(plane, bank byte, off, n int) ([]byte, error) {
 	out := make([]byte, 0, n)
 	for n > 0 {
 		c := n
@@ -74,6 +85,9 @@ func (a *Agent) VGARead(plane byte, off, n int) ([]byte, error) {
 		args := []byte{1, plane}
 		args = binary.LittleEndian.AppendUint16(args, uint16(off))
 		args = binary.LittleEndian.AppendUint16(args, uint16(c))
+		if bank != 0xFF {
+			args = append(args, bank)
+		}
 		r, err := a.call(opVGA, args)
 		if err != nil {
 			return nil, err
@@ -149,11 +163,51 @@ func (a *Agent) Screenshot() (*image.RGBA, string, error) {
 		return a.cgaShot(st)
 	}
 	w, h, stride, start := st.geometry()
+	svga := st.Mode > 0x13 && st.GC[5]&0x40 != 0 && st.Seq[4]&0x08 != 0
+	if svga { // SVGA 256 colours: one dot is one pixel, lines can be longer than 64 KB allows
+		w *= 2
+		if stride < w {
+			stride = w
+		}
+	}
 	if w <= 0 || h <= 0 || w > 1024 || h > 768 || stride <= 0 {
 		return nil, "", fmt.Errorf("unusual video mode %02Xh (%dx%d), cannot read it", st.Mode, w, h)
 	}
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	switch {
+	case svga:
+		total := (h-1)*stride + w
+		if total > 0x10000 && !st.HasExt {
+			return nil, "", errors.New("this SVGA screen is larger than 64 KB and this EDA.COM cannot switch banks yet; update it")
+		}
+		gran := 4096 // bank unit of GC 9: 4 KB, or 16 KB on Cirrus when GC 0Bh bit 5 is set
+		if st.Ext[2]&0x20 != 0 && st.Ext[2] != 0xFF {
+			gran = 16384
+		}
+		mem := make([]byte, 0, total)
+		for pos := 0; pos < total; pos += 0x10000 {
+			n := total - pos
+			if n > 0x10000 {
+				n = 0x10000
+			}
+			bank := byte(0xFF)
+			if total > 0x10000 {
+				bank = byte(pos / gran)
+			}
+			b, err := a.vgaRead(0xFF, bank, 0, n)
+			if err != nil {
+				return nil, "", err
+			}
+			mem = append(mem, b...)
+		}
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				if i := y*stride + x; i < len(mem) {
+					img.SetRGBA(x, y, st.dacColor(int(mem[i])))
+				}
+			}
+		}
+		return img, fmt.Sprintf("SVGA mode %02Xh, %dx%d, 256 colours", st.Mode, w, h), nil
 	case st.GC[5]&0x40 != 0 && st.Seq[4]&0x08 != 0: // 256 colours, chain 4 (mode 13h)
 		base := start * 4
 		mem, err := a.VGARead(0xFF, base, (h-1)*stride+w)

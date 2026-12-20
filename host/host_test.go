@@ -40,6 +40,7 @@ type fakeAgent struct {
 	drain   bool      // a program reads the BIOS buffer: no 15-key limit
 	vga     []byte    // VGA 0 reply (state); nil: old agent
 	planes  [4][]byte // display memory planes (64 KB each)
+	svga    []byte    // SVGA memory behind GC 9 banks (4 KB units)
 }
 
 func newFakeAgent(t *testing.T) *fakeAgent {
@@ -197,6 +198,9 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 		src := f.mem[0xA0000:0xB0000]
 		if plane != 0xFF {
 			src = f.planes[plane&3]
+		}
+		if len(a) >= 7 && a[6] != 0xFF && f.svga != nil {
+			src = f.svga[int(a[6])*4096:]
 		}
 		return append(append([]byte{}, a[2:6]...), src[off:off+n]...)
 	case opKeys:
@@ -1054,6 +1058,11 @@ func vgaState(mode byte) []byte {
 		atc[0x10] = 0x41
 	case 4:
 		atc[0], atc[1], atc[2], atc[3] = 0, 3, 5, 7
+	case 0x5F: // Cirrus/Paradise 640x480x256, banked
+		seq[4] = 0x0E
+		gc[5] = 0x40
+		crtc[1], crtc[0x12], crtc[7], crtc[9], crtc[0x13], crtc[0x14], crtc[0x17] = 0x4F, 0xDF, 0x3E, 0x40, 0x50, 0x40, 0xE3
+		atc[0x10] = 0x41
 	}
 	d := []byte{mode, 0x63}
 	d = append(d, seq...)
@@ -1063,7 +1072,7 @@ func vgaState(mode byte) []byte {
 	for i := 0; i < 256; i++ {
 		d = append(d, byte(i)&63, byte(63-i)&63, byte(i/2)&63)
 	}
-	return d
+	return append(d, 0, 0, 0) // GC 9-0Bh
 }
 
 func dacRGB(i int) color.RGBA {
@@ -1128,6 +1137,17 @@ func TestScreenshot(t *testing.T) {
 	img, _, err = a.Screenshot()
 	if err != nil || img.Bounds().Dx() != 320 || img.RGBAAt(1, 1) != dacRGB(5) {
 		t.Fatalf("CGA: %v %v", img.Bounds(), err)
+	}
+
+	// SVGA 640x480x256: 300 KB through 64 KB banks; pixel (7,400) is at 256007
+	f.mu.Lock()
+	f.vga = vgaState(0x5F)
+	f.svga = make([]byte, 320*1024)
+	f.svga[400*640+7] = 123
+	f.mu.Unlock()
+	img, what, err = a.Screenshot()
+	if err != nil || img.Bounds().Dx() != 640 || img.Bounds().Dy() != 480 || img.RGBAAt(7, 400) != dacRGB(123) {
+		t.Fatalf("SVGA 5Fh: %v %q %v", img.Bounds(), what, err)
 	}
 
 	// text mode: refused, and the MCP tool returns an image

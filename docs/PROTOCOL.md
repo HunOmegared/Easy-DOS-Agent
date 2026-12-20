@@ -166,11 +166,14 @@ index register touched is put back, interrupts are off meanwhile.
 
 * `VGA 0`: reply = BIOS video mode (0040:0049), misc output (3CCh), sequencer
   0-4, graphics controller 0-8, CRTC 0-24, attribute controller 0-20, DAC
-  palette (768 bytes, 6-bit values). 830 bytes. Reading the DAC can disturb a
+  palette (768 bytes, 6-bit values), then graphics controller 9-0Bh (the bank
+  registers of Cirrus and Paradise SVGA cards). 833 bytes. Reading the DAC can disturb a
   palette change that a program makes at that moment.
-* `VGA 1, plane, offset (word), length (word)`: reply = offset, length, then
-  `length` bytes (at most 1400) from A000:offset, with the read map set to
-  `plane` (0-3) and read mode 0; plane FFh leaves the read map (chain-4 modes).
+* `VGA 1, plane, offset (word), length (word)[, bank]`: reply = offset,
+  length, then `length` bytes (at most 1400) from A000:offset, with the read
+  map set to `plane` (0-3) and read mode 0; plane FFh leaves the read map
+  (chain-4 modes). `bank` (optional) is written to GC 9 meanwhile (SVGA bank,
+  4 KB or 16 KB units); FFh or missing leaves it.
 
 ## INT 2Fh interface on the DOS machine (multiplex number E7h)
 
