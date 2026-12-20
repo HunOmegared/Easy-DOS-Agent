@@ -1,5 +1,7 @@
 # Easy DOS Agent
 
+🇭🇺 **Magyar használati útmutató:** [docs/HASZNALAT.hu.md](docs/HASZNALAT.hu.md)
+
 Lets an **AI agent** (or you, or a script) use a real **MS-DOS PC** over the
 network: read its screen and type on its keyboard, while any text-mode program
 runs. A tiny TSR on the DOS side (`EDA.COM`, about 13 KB, runs on an 8088)
