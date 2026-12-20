@@ -146,6 +146,14 @@ Egyszerűen írd le, mit szeretnél, például:
 - *„Indítsd újra a DOS-os gépet.”*
 - *„Futtasd le a MEM /C parancsot, és mondd meg, mennyi a szabad memória.”*
 - *„Csinálj képet a képernyőről.”* (grafikus módban is: játékok, telepítők)
+- *„Kattints a Norton Commanderben a README fájlra, és nézd meg F3-mal.”*
+
+**Egér:** az AI úgy mozgatja az egeret és úgy kattint, mintha egy PS/2 egér
+lenne a gépen. Ehhez AT vagy újabb gép kell PS/2 egérporttal, és futnia kell
+egy egérmeghajtónak (például CTMOUSE) vagy egy olyan programnak, amelyik maga
+kezeli az egeret. Egyes játékok (például a Settlers II SVGA-ban) saját
+mutatót rajzolnak, és nem a meghajtó pozícióját használják; ezeknél az AI
+előbb a bal felső sarokba tolja a mutatót, és onnan lépked apró lépésekkel.
 
 A képek a PC-n is megmaradnak: `%AppData%\EasyDOSAgent\screenshots\<gépnév>\`.
 Az Amstrad Integrán így készült kép a futó Pirates! Goldról (SVGA 640×480)
@@ -194,6 +202,8 @@ edahost screen                       a képernyő szövege
 edahost run "dir /w"                 parancs futtatása, a kimenetét kiírja
 edahost shot kep.png                 kép a grafikus képernyőről (VGA)
 edahost type "dir /w{ENTER}"         gépelés a DOS-os billentyűzeten
+edahost mouse click 136 192          egér oda, és kattintás
+edahost mouse state                  hol van az egérmutató
 edahost ls C:\                       egy mappa tartalma
 edahost cat C:\CONFIG.SYS            egy fájl kiírása
 edahost put SB16.ZIP C:\SB16.ZIP     fájl másolása a DOS-os gépre

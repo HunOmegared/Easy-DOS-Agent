@@ -156,6 +156,8 @@ edahost type "dir /w{ENTER}"         type on the DOS keyboard
 edahost typebios "dir{ENTER}"        type through the BIOS buffer only
 edahost run "dir /w"                 run a command at the prompt, print its output
 edahost shot picture.png             save a picture of a graphics screen (VGA)
+edahost mouse click 136 192          move the mouse there and click (driver coordinates)
+edahost mouse state                  where the mouse pointer is
 edahost peek 0040:0000 64            hex dump of DOS memory
 edahost ls C:\                       list a directory
 edahost cat C:\CONFIG.SYS            show a file
@@ -172,6 +174,18 @@ edahost -agent RETRO486 screen       pick a machine by name (or IP address)
 their own keyboard handler see them; `typekbd` sends everything through the
 controller (for games that read the keyboard themselves), `typebios`
 everything through the BIOS buffer (also the only way on an XT).
+
+`mouse` moves the mouse and clicks as if a PS/2 mouse were used: the agent
+feeds the mouse bytes through the keyboard controller (AT and newer with a
+PS/2 mouse port; a mouse driver such as CTMOUSE or a program that reads the
+mouse must be running). Actions: `state`, `move X Y`, `move_by DX DY`,
+`click [X Y] [right|middle]`, `double_click [X Y]`, `down`, `up`, `drag X Y`,
+`home`. X and Y are the mouse driver's coordinates, read back from INT 33h:
+pixels in graphics modes, 8 per character in text mode. Some games draw their
+own pointer from the raw movement and ignore the driver's position (The
+Settlers II in SVGA): for those the AI uses `pointer: game`, which pushes the
+pointer into the top left corner and then moves in small steps, so one step is
+one pixel.
 
 Special keys: `{ENTER} {ESC} {TAB} {BS} {UP} {DOWN} {LEFT} {RIGHT} {HOME}
 {END} {PGUP} {PGDN} {INS} {DEL} {F1}..{F12} {CTRL+C} {ALT+F} {SHIFT+TAB}`,
@@ -211,7 +225,7 @@ let the AI pick one with the `agent` argument of each tool. Claude Code:
 servers.
 
 Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_screenshot`,
-`dos_run`, `dos_type`, `dos_peek`,
+`dos_run`, `dos_type`, `dos_mouse`, `dos_peek`,
 `dos_list_dir`, `dos_read_file`, `dos_write_file`, `dos_delete_file`,
 `dos_make_dir`, `dos_copy_to_dos`, `dos_copy_from_dos`, `dos_reboot`,
 `dos_wait_message`, `dos_reply`.

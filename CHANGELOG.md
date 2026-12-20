@@ -1,5 +1,21 @@
 # Changelog
 
+## Next
+
+* **Mouse:** `dos_mouse` / `edahost mouse` move the mouse and click, as if a
+  PS/2 mouse were used: new agent operation MOUSE feeds PS/2 packets through
+  the keyboard controller (command D3h, raises IRQ 12), so mouse drivers and
+  games that read the mouse themselves get them alike. The position is read
+  back from the driver (INT 33h) and corrected, because drivers speed up
+  movement. For games with their own pointer (The Settlers II): `pointer:
+  game`, from the top left corner in small steps. Buttons stay down 150 ms:
+  Norton Commander missed instant clicks. Tried on the Amstrad Integra with
+  CTMOUSE: Norton Commander (select, double click into a directory, the key
+  bar) and The Settlers II menus at 640x480.
+* Games with DOS extenders: the 10 s quiet starts only when no extender call
+  came in the minute before. The Settlers II calls VCPI DE01h about 30 times
+  a second while it runs, which kept the agent quiet for good.
+
 ## 0.3 (2026-12-20)
 
 * **Pictures of graphics screens:** `dos_screenshot` / `edahost shot` (new
@@ -27,9 +43,7 @@
     frame is sent.
   * When a program asks for protected mode (VCPI INT 67h DE01h, DPMI INT 2Fh
     1687h), the agent keeps quiet for 10 seconds while the extender starts.
-    Requests in that time get no answer; the host says so. It happens only
-    when no such call came in the minute before: Settlers II asks about 30
-    times a second while it runs, which kept the agent quiet for good.
+    Requests in that time get no answer; the host says so.
 * Host: `dos_type` (and `edahost type`) now types text through the BIOS
   keyboard buffer and only special keys ({F10}, {UP}, {ALT+F}...) through
   the keyboard controller. Text in the BIOS buffer arrives exactly as given

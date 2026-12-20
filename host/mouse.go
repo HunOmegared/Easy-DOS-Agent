@@ -333,7 +333,13 @@ func init() {
 			{Name: "button", Type: "string", Description: "left (default), right or middle."},
 			{Name: "step", Type: "integer", Description: "move_by and home: largest movement per mouse packet (1-127, " +
 				"default 40). Use 1-3 for games that draw their own pointer from the raw movement: mouse drivers " +
-				"speed up large steps, small ones arrive as they are."}},
+				"speed up large steps, small ones arrive as they are."},
+			{Name: "pointer", Type: "string", Description: "driver (default): x, y are the mouse driver's " +
+				"coordinates, read back from INT 33h. game: for games that draw their own pointer from the raw " +
+				"movement (e.g. The Settlers II): x, y are screen pixels; the pointer is pushed into the top left " +
+				"corner first, then moved in small steps. Check with dos_screenshot; some games move 2 pixels per count."},
+			{Name: "from_x", Type: "integer", Description: "drag with pointer game: where the drag starts."},
+			{Name: "from_y", Type: "integer", Description: "drag with pointer game: where the drag starts."}},
 		Run: func(s *Selector, args map[string]any) (string, error) {
 			a, err := s.Get(str(args, "agent"))
 			if err != nil {
@@ -347,6 +353,14 @@ func init() {
 			y, hasY := num(args, "y")
 			action := strings.ToLower(str(args, "action"))
 			step, _ := num(args, "step")
+			game := strings.ToLower(str(args, "pointer")) == "game"
+			// gameMove: to x, y of a game's own pointer: into the corner, then small steps
+			gameMove := func(x, y int) error {
+				if err := a.MouseMoveBy(-2000, -2000, 0, 100); err != nil {
+					return err
+				}
+				return a.MouseMoveBy(x, y, 0, 2)
+			}
 			needXY := func() error {
 				if !hasX || !hasY {
 					return fmt.Errorf("%s needs x and y", action)
@@ -374,6 +388,12 @@ func init() {
 				if err := needXY(); err != nil {
 					return "", err
 				}
+				if game {
+					if err := gameMove(x, y); err != nil {
+						return "", err
+					}
+					return fmt.Sprintf("game pointer moved to x %d, y %d (from the top left corner)", x, y), nil
+				}
 				st, err := a.MouseMoveTo(x, y, 0)
 				if err != nil {
 					return "", err
@@ -400,12 +420,18 @@ func init() {
 					if err := needXY(); err != nil {
 						return "", err
 					}
-					st, err := a.MouseMoveTo(x, y, 0)
-					if err != nil {
-						return "", err
-					}
-					if st.X != x || st.Y != y {
-						return "", fmt.Errorf("could not reach x %d, y %d, did not click; %s", x, y, st)
+					if game {
+						if err := gameMove(x, y); err != nil {
+							return "", err
+						}
+					} else {
+						st, err := a.MouseMoveTo(x, y, 0)
+						if err != nil {
+							return "", err
+						}
+						if st.X != x || st.Y != y {
+							return "", fmt.Errorf("could not reach x %d, y %d, did not click; %s", x, y, st)
+						}
 					}
 					where = fmt.Sprintf(" at x %d, y %d", x, y)
 				}
@@ -429,6 +455,28 @@ func init() {
 			case "drag":
 				if err := needXY(); err != nil {
 					return "", err
+				}
+				if game {
+					fx, okx := num(args, "from_x")
+					fy, oky := num(args, "from_y")
+					if !okx || !oky {
+						return "", errors.New("drag with pointer game needs from_x and from_y (where the drag starts)")
+					}
+					if err := gameMove(fx, fy); err != nil {
+						return "", err
+					}
+					if err := a.MouseButtons(btn); err != nil {
+						return "", err
+					}
+					err := a.MouseMoveBy(x-fx, y-fy, btn, 2)
+					time.Sleep(holdTime)
+					if err2 := a.MouseButtons(0); err == nil {
+						err = err2
+					}
+					if err != nil {
+						return "", err
+					}
+					return fmt.Sprintf("game pointer dragged from x %d, y %d to x %d, y %d", fx, fy, x, y), nil
 				}
 				if err := a.MouseButtons(btn); err != nil {
 					return "", err

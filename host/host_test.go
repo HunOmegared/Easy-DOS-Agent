@@ -1267,6 +1267,11 @@ func TestMouse(t *testing.T) {
 	if _, err = tool.Run(s, map[string]any{"action": "move_by", "dx": -10.0, "dy": 0.0}); err != nil || f.mouse.x != x-10 {
 		t.Fatalf("move_by: %v at %d", err, f.mouse.x)
 	}
+	f.mouse.driver = true
+	out, err = tool.Run(s, map[string]any{"action": "click", "x": 200.0, "y": 50.0, "pointer": "game"})
+	if err != nil || f.mouse.x != 200 || f.mouse.downs != 3 {
+		t.Fatalf("game click: %v %q %+v", err, out, *f.mouse)
+	}
 	got := mousePackets(50, -3, btnLeft)
 	want := []byte{0x09, 40, 3, 0x09, 10, 0}
 	if string(got) != string(want) {

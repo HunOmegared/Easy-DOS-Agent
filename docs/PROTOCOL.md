@@ -175,6 +175,22 @@ index register touched is put back, interrupts are off meanwhile.
   (chain-4 modes). `bank` (optional) is written to GC 9 meanwhile (SVGA bank,
   4 KB or 16 KB units); FFh or missing leaves it.
 
+### 16 MOUSE
+
+The mouse, through the AT keyboard controller like SCAN: the agent writes
+PS/2 mouse bytes with command D3h ("write auxiliary output buffer"), so each
+raises IRQ 12 as if the mouse had sent it. Mouse drivers (CTMOUSE) and games
+that read the mouse themselves get it alike. Status 3: no keyboard controller.
+
+* `MOUSE 0`: reply = flags (bit 0: IRQ 12 open at the PIC, bit 1: a mouse
+  driver is loaded, INT 33h set and not an IRET), x, y, buttons (words, from
+  INT 33h function 3; 0 without a driver), free bytes in the mouse queue (63
+  when empty).
+* `MOUSE 1, n, n bytes`: PS/2 bytes to feed (3-byte packets: buttons and
+  signs, x, y; y grows upwards). Reply: bytes queued, free bytes. They are fed
+  on the timer ticks, at most 24 a tick, and only while IRQ 12 is open: bytes
+  that nobody reads would block the keyboard.
+
 ## INT 2Fh interface on the DOS machine (multiplex number E7h)
 
 | AX | What |
@@ -196,6 +212,5 @@ page, LF line ends).
 
 ## Planned
 
-`SCREEN` for graphics modes, `HOLD`, `POKE`, port access, a message channel
-between the DOS user and the AI. A new operation never changes an
+`POKE`, port access. A new operation never changes an
 old one; an older agent answers status 1 to operations it does not know.
