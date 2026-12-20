@@ -260,18 +260,35 @@ func learn(ratio float64, sent, moved int) float64 {
 	return r
 }
 
-// MouseClick presses and lets go of a button where the pointer is.
-func (a *Agent) MouseClick(button int, times int) error {
-	var b []byte
-	for i := 0; i < times; i++ {
-		b = append(b, mousePackets(0, 0, button)...)
-		b = append(b, mousePackets(0, 0, 0)...)
-	}
-	if err := a.SendMouse(b); err != nil {
+// holdTime: how long a button stays down. Programs such as Norton Commander
+// look at the buttons now and then (INT 33h function 3) and miss a press
+// that is let go in the same moment.
+const holdTime = 150 * time.Millisecond
+
+// MouseButtons sends one packet with these buttons held and waits until the
+// driver has it, and a little more.
+func (a *Agent) MouseButtons(buttons int) error {
+	if err := a.SendMouse(mousePackets(0, 0, buttons)); err != nil {
 		return err
 	}
-	_, err := a.WaitMouse(3 * time.Second)
-	return err
+	if _, err := a.WaitMouse(3 * time.Second); err != nil {
+		return err
+	}
+	time.Sleep(holdTime)
+	return nil
+}
+
+// MouseClick presses and lets go of a button where the pointer is.
+func (a *Agent) MouseClick(button int, times int) error {
+	for i := 0; i < times; i++ {
+		if err := a.MouseButtons(button); err != nil {
+			return err
+		}
+		if err := a.MouseButtons(0); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func buttonBit(name string) (int, error) {
@@ -385,10 +402,7 @@ func init() {
 				if action == "up" {
 					b = 0
 				}
-				if err := a.SendMouse(mousePackets(0, 0, b)); err != nil {
-					return "", err
-				}
-				if _, err := a.WaitMouse(3 * time.Second); err != nil {
+				if err := a.MouseButtons(b); err != nil {
 					return "", err
 				}
 				return report("button " + action)
@@ -396,17 +410,17 @@ func init() {
 				if err := needXY(); err != nil {
 					return "", err
 				}
-				if err := a.SendMouse(mousePackets(0, 0, btn)); err != nil {
+				if err := a.MouseButtons(btn); err != nil {
 					return "", err
 				}
 				st, err := a.MouseMoveTo(x, y, btn)
-				if err2 := a.SendMouse(mousePackets(0, 0, 0)); err == nil {
+				time.Sleep(holdTime)
+				if err2 := a.MouseButtons(0); err == nil {
 					err = err2
 				}
 				if err != nil {
 					return "", err
 				}
-				a.WaitMouse(3 * time.Second)
 				return fmt.Sprintf("dragged to x %d, y %d", st.X, st.Y), nil
 			}
 			return "", fmt.Errorf("unknown action %q: state, move, move_by, click, double_click, down, up or drag", action)
