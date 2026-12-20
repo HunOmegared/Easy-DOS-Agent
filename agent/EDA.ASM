@@ -81,7 +81,7 @@ old67     dd    0               ; INT 67h (EMS/VCPI), 0 = not hooked
 hold      dw    0               ; ticks to keep quiet: a DOS extender is starting
 HOLDTICKS equ   182             ; 10 seconds
 holdcool  dw    0               ; ticks until a new hold may start
-HOLDCOOL  equ   1092            ; 60 seconds: programs that ask again and again
+HOLDCOOL  equ   1092            ; 60 seconds without such calls before a new hold
 n1687     dw    0               ; times DPMI INT 2Fh AX=1687h was called
 nde01     dw    0               ; times VCPI INT 67h AX=DE01h was called
 sq_head   db    0               ; scan code queue (ring of SQSIZE bytes)
@@ -852,14 +852,16 @@ int67:
         call    start_hold
 .chain: jmp     far [cs:old67]
 
-; Keep quiet while an extender starts - once: some programs (Settlers II)
-; ask again and again while they run, which kept the agent quiet for good.
+; Keep quiet while an extender starts - only at the start: some programs
+; (Settlers II) ask again and again while they run, about 30 times a second,
+; which kept the agent quiet for good. A new quiet time starts only after a
+; minute without such calls.
 start_hold:
         cmp     word [cs:holdcool],0
         jne     .r
         mov     word [cs:hold],HOLDTICKS
-        mov     word [cs:holdcool],HOLDCOOL
-.r:     ret
+.r:     mov     word [cs:holdcool],HOLDCOOL
+        ret
 
 ; ----------------------------------------------------------------------------
 ;  detach (INT 2Fh AX=E7FEh): the resident agent takes itself out, so EDA /U
