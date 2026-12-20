@@ -93,9 +93,10 @@ var tools = []Tool{
 		Params: []Param{agentParam,
 			{Name: "text", Type: "string", Description: "What to type, with {KEY} names for special keys.", Required: true},
 			{Name: "wait_ms", Type: "integer", Description: "Milliseconds to wait after typing (0-30000, default 500)."},
-			{Name: "method", Type: "string", Description: "auto (default): keyboard controller when the machine has one, " +
-				"else BIOS buffer; keyboard: always the controller; bios: always the BIOS keyboard buffer (faster, " +
-				"but programs with their own keyboard handler do not see it)."}},
+			{Name: "method", Type: "string", Description: "auto (default): text through the BIOS keyboard buffer and " +
+				"special keys ({F10}, {UP}, {ALT+F}...) through the keyboard controller when the machine has one - " +
+				"the most reliable; keyboard: everything through the controller as scan codes (for games with " +
+				"their own keyboard handler; US layout); bios: everything through the BIOS buffer."}},
 		Run: func(s *Selector, args map[string]any) (string, error) {
 			text := str(args, "text")
 			method := strings.ToLower(str(args, "method"))
@@ -117,17 +118,17 @@ var tools = []Tool{
 				return "", err
 			}
 			f, ferr := a.Flags()
-			keyb := ferr == nil && f&flagKeyb != 0
 			if method == "auto" {
 				method = "bios"
 				if ferr == nil && f&flagKBC != 0 {
-					method = "keyboard"
+					method = "mixed"
 				}
 			}
 			var done string
 			switch {
-			case method == "keyboard" && keyb:
-				// a keyboard driver is loaded: text through the BIOS buffer, special keys as scan codes
+			case method == "mixed":
+				// text through the BIOS buffer (exact, in the machine's code page, whatever the keyboard
+				// layout), special keys as scan codes so menus with their own keyboard handler see them
 				nk, ns := 0, 0
 				for _, p := range splitForKeyb(text) {
 					if p.bios {
@@ -153,7 +154,7 @@ var tools = []Tool{
 					ns++
 				}
 				done = fmt.Sprintf("Typed %d keys through the BIOS buffer and %d special key(s) through the keyboard "+
-					"controller (a keyboard driver is loaded, so text is not sent as US scan codes).", nk, ns)
+					"controller.", nk, ns)
 			case method == "keyboard":
 				codes, err := ParseScanCodes(text)
 				if err != nil {

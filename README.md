@@ -156,9 +156,11 @@ edahost reboot                       restart the DOS machine, wait for the agent
 edahost -agent RETRO486 screen       pick a machine by name (or IP address)
 ```
 
-On AT and newer machines `type` goes through the keyboard controller, so
-menus and games with their own keyboard handler see the keys too;
-`typebios` uses the BIOS keyboard buffer only (also the only way on an XT).
+`type` puts text into the BIOS keyboard buffer and sends special keys
+(`{F10}`, `{UP}`, `{ALT+F}`...) through the keyboard controller, so menus with
+their own keyboard handler see them; `typekbd` sends everything through the
+controller (for games that read the keyboard themselves), `typebios`
+everything through the BIOS buffer (also the only way on an XT).
 
 Special keys: `{ENTER} {ESC} {TAB} {BS} {UP} {DOWN} {LEFT} {RIGHT} {HOME}
 {END} {PGUP} {PGDN} {INS} {DEL} {F1}..{F12} {CTRL+C} {ALT+F} {SHIFT+TAB}`,

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+* Host: `dos_type` (and `edahost type`) now types text through the BIOS
+  keyboard buffer and only special keys ({F10}, {UP}, {ALT+F}...) through
+  the keyboard controller. On the real Amstrad Integra (AMI keyboard
+  controller) long text typed as scan codes sometimes lost characters.
+  `method: keyboard` still sends everything as scan codes.
+
 ## 0.2 (2026-12-20)
 
 First version for others to try. 0.1 was the internal development version;

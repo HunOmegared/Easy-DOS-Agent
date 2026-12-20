@@ -35,6 +35,7 @@ type fakeAgent struct {
 	cp      uint16 // code page reported in HELLO (0: old agent, not reported)
 	keyb    bool   // a keyboard driver is loaded
 	name    string // name in HELLO ("" = FAKE)
+	drain   bool   // a program reads the BIOS buffer: no 15-key limit
 }
 
 func newFakeAgent(t *testing.T) *fakeAgent {
@@ -183,7 +184,7 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 	case opKeys:
 		cnt := int(a[0])
 		stored := 0
-		for i := 0; i < cnt && len(f.keys) < 15; i++ {
+		for i := 0; i < cnt && (f.drain || len(f.keys) < 15); i++ {
 			f.keys = append(f.keys, binary.LittleEndian.Uint16(a[1+2*i:]))
 			stored++
 		}
@@ -463,20 +464,30 @@ func TestScanCodes(t *testing.T) {
 
 func TestTypeMethodAuto(t *testing.T) {
 	f := newFakeAgent(t)
-	f.kbc = true
+	f.kbc, f.drain = true, true
 	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
 	defer s.Close()
-	text := "echo this is a long line typed through the keyboard controller{ENTER}"
+	text := "echo this is a long line typed{ENTER}{F10}"
 	out, err := findTool("dos_type").Run(s, map[string]any{"text": text, "wait_ms": 0.0})
-	if err != nil || !strings.Contains(out, "keyboard controller") {
+	if err != nil || !strings.Contains(out, "BIOS buffer") || !strings.Contains(out, "1 special key") {
 		t.Fatalf("auto with controller: %q %v", out, err)
 	}
-	want, _ := ParseScanCodes(text)
+	wantKeys, _ := ParseKeys("echo this is a long line typed{ENTER}")
+	wantScan, _ := ParseScanCodes("{F10}")
+	f.mu.Lock()
+	gotKeys, gotScan := append([]uint16{}, f.keys...), append([]byte{}, f.scans...)
+	f.keys, f.scans = nil, nil
+	f.mu.Unlock()
+	if len(gotKeys) != len(wantKeys) || !bytes.Equal(gotScan, wantScan) {
+		t.Fatalf("auto: text should go to the BIOS buffer, {F10} as scan codes: %d keys, % X", len(gotKeys), gotScan)
+	}
+	out, err = findTool("dos_type").Run(s, map[string]any{"text": "dir{ENTER}", "wait_ms": 0.0, "method": "keyboard"})
+	want, _ := ParseScanCodes("dir{ENTER}")
 	f.mu.Lock()
 	got := append([]byte{}, f.scans...)
 	f.mu.Unlock()
-	if !bytes.Equal(got, want) {
-		t.Fatalf("scan codes differ: %d vs %d bytes", len(got), len(want))
+	if err != nil || !bytes.Equal(got, want) || !strings.Contains(out, "scan codes") {
+		t.Fatalf("keyboard: %q %v", out, err)
 	}
 	out, err = findTool("dos_type").Run(s, map[string]any{"text": "x", "wait_ms": 0.0, "method": "bios"})
 	if err != nil || out != "Typed 1 keys." {
