@@ -1354,6 +1354,15 @@ def test_extender_hold():
             m.tick()
         back = hello() is not None
         check("%s: quiet at once and after 9 s, answers after 10 s" % what, quiet and still and back)
+        again = True
+        for _ in range(5):                       # asked again while it runs
+            m.call_far(seg, off, {UC_X86_REG_AX: ax}, interrupt=True)
+            again = again and hello() is not None
+            for _ in range(100):
+                m.tick()
+        check("%s asked again and again while the program runs (Settlers II): keeps answering" % what, again)
+        for _ in range(1092):                    # 60 s later a new program may start
+            m.tick()
     seg, off = m.vectors[0x67]
     m.call_far(seg, off, {UC_X86_REG_AX: 0xDE0C}, interrupt=True)
     check("other VCPI calls (DE0Ch, mode switches) do not make it quiet", hello() is not None)

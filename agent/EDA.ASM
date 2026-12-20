@@ -80,6 +80,10 @@ cpu386    db    0               ; 1 = 386 or newer: keep 32-bit registers, FS, G
 old67     dd    0               ; INT 67h (EMS/VCPI), 0 = not hooked
 hold      dw    0               ; ticks to keep quiet: a DOS extender is starting
 HOLDTICKS equ   182             ; 10 seconds
+holdcool  dw    0               ; ticks until a new hold may start
+HOLDCOOL  equ   1092            ; 60 seconds: programs that ask again and again
+n1687     dw    0               ; times DPMI INT 2Fh AX=1687h was called
+nde01     dw    0               ; times VCPI INT 67h AX=DE01h was called
 sq_head   db    0               ; scan code queue (ring of SQSIZE bytes)
 sq_tail   db    0
 sq        times SQSIZE db 0
@@ -453,7 +457,10 @@ int08:
         jnz     .noboot
         jmp     do_reboot
 .noboot:
-        cmp     word [cs:hold],0                ; a DOS extender is starting:
+        cmp     word [cs:holdcool],0
+        je      .cool
+        dec     word [cs:holdcool]
+.cool:  cmp     word [cs:hold],0                ; a DOS extender is starting:
         je      .nohold                         ; no network work until it runs
         dec     word [cs:hold]
         cmp     byte [cs:rx_state],2
@@ -607,7 +614,8 @@ int13:
 int2f:
         cmp     ax,1687h                        ; DPMI: an extender is starting
         jne     .mux
-        mov     word [cs:hold],HOLDTICKS
+        inc     word [cs:n1687]
+        call    start_hold
 .mux:   cmp     ah,MUXID
         jne     .chain
         cmp     al,1
@@ -840,8 +848,18 @@ overlay:
 int67:
         cmp     ax,0DE01h
         jne     .chain
-        mov     word [cs:hold],HOLDTICKS
+        inc     word [cs:nde01]
+        call    start_hold
 .chain: jmp     far [cs:old67]
+
+; Keep quiet while an extender starts - once: some programs (Settlers II)
+; ask again and again while they run, which kept the agent quiet for good.
+start_hold:
+        cmp     word [cs:holdcool],0
+        jne     .r
+        mov     word [cs:hold],HOLDTICKS
+        mov     word [cs:holdcool],HOLDCOOL
+.r:     ret
 
 ; ----------------------------------------------------------------------------
 ;  detach (INT 2Fh AX=E7FEh): the resident agent takes itself out, so EDA /U

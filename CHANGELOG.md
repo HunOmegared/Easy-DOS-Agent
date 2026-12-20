@@ -27,7 +27,9 @@
     frame is sent.
   * When a program asks for protected mode (VCPI INT 67h DE01h, DPMI INT 2Fh
     1687h), the agent keeps quiet for 10 seconds while the extender starts.
-    Requests in that time get no answer; the host says so.
+    Requests in that time get no answer; the host says so. It happens at
+    most once a minute: Settlers II asks again and again while it runs,
+    which kept the agent quiet for good.
 * Host: `dos_type` (and `edahost type`) now types text through the BIOS
   keyboard buffer and only special keys ({F10}, {UP}, {ALT+F}...) through
   the keyboard controller. Text in the BIOS buffer arrives exactly as given
