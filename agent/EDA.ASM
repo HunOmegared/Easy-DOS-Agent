@@ -75,6 +75,7 @@ host_mode db    0               ; 1 = /HOST given: call home with beacons
 beacon_due db   0
 has_kbc   db    0               ; 1 = AT keyboard controller: SCAN can inject
 nosti     db    1               ; requests run with interrupts off (DOS extenders)
+imr_save  dw    0               ; PIC masks while a frame is sent
 old67     dd    0               ; INT 67h (EMS/VCPI), 0 = not hooked
 hold      dw    0               ; ticks to keep quiet: a DOS extender is starting
 HOLDTICKS equ   182             ; 10 seconds
@@ -2613,9 +2614,24 @@ send_udp:
 .send:  inc     word [txcount]
 ; fall through
 pkt_send:                                       ; CX = frame length
+        pushf                                   ; while the driver sends, no
+        cli                                     ; hardware interrupt may come,
+        in      al,21h                          ; even if it enables them: under
+        mov     [imr_save],al                   ; a DOS extender a nested one
+        in      al,0A1h                         ; crashed Pirates! Gold (X32)
+        mov     [imr_save+1],al
+        mov     al,0FFh
+        out     0A1h,al
+        out     21h,al
         mov     si,txbuf
         mov     ah,4
         call    pkt_call
+        cli
+        mov     al,[imr_save+1]                 ; the masks as they were
+        out     0A1h,al
+        mov     al,[imr_save]
+        out     21h,al
+        popf
         ret
 
 ; ----------------------------------------------------------------------------

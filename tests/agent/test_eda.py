@@ -59,6 +59,8 @@ class Machine:
         self.resident = None
         self.installed_seg = None
         self.pic_isr = 0
+        self.imr = [0xB8, 0xF3]       # PIC masks (master, slave)
+        self.imr_log = []
         self.cfg = cfg_text
         self.exit_code = None
         self.next_handle = 0x10
@@ -261,6 +263,10 @@ class Machine:
             return self.vga.inp(port)
         if port == 0x20:
             return self.pic_isr
+        if port == 0x21:
+            return self.imr[0]
+        if port == 0xA1:
+            return self.imr[1]
         if port == 0x64:
             # like 86Box: a byte written with D2h shows up in the output buffer
             # only after a few status reads; then INT 9 takes it
@@ -277,6 +283,11 @@ class Machine:
         return 0
 
     def on_out(self, uc, port, size, value, user):
+        if port in (0x21, 0xA1):
+            i = 0 if port == 0x21 else 1
+            self.imr[i] = value & 0xFF
+            self.imr_log.append((port, value & 0xFF, uc.reg_read(UC_X86_REG_EFLAGS) & 0x200))
+            return
         if self.vga is not None and port in FakeVGA.PORTS:
             self.vga.outp(port, value & 0xFF)
         elif port in (0x3B4, 0x3B5, 0x3D4, 0x3D5):
@@ -1309,7 +1320,11 @@ def test_extender_hold():
         m.tick()
         return parse_reply(m.sent[0]) if m.sent else None
 
+    m.imr_log.clear()
     check("before: HELLO answered", hello() is not None)
+    check("sending: all IRQs masked at the PIC meanwhile, interrupts off, masks put back",
+          m.imr_log[:2] == [(0xA1, 0xFF, 0), (0x21, 0xFF, 0)] and m.imr_log[-2:] == [(0xA1, 0xF3, 0), (0x21, 0xB8, 0)]
+          and m.imr == [0xB8, 0xF3])
     for ax, vec, what in ((0xDE01, 0x67, "VCPI DE01h"), (0x1687, 0x2F, "DPMI 1687h")):
         seg, off = m.vectors[vec]
         m.call_far(seg, off, {UC_X86_REG_AX: ax}, interrupt=True)
