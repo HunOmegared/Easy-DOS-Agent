@@ -230,7 +230,8 @@ Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_screenshot`,
 `dos_list_dir`, `dos_read_file`, `dos_write_file`, `dos_delete_file`,
 `dos_make_dir`, `dos_copy_to_dos`, `dos_copy_from_dos`, `dos_reboot`,
 `dos_wait_message`, `dos_reply`; for serial consoles `term_open`,
-`term_send`, `term_read`, `term_screen`, `term_list`, `term_close` (see below).
+`term_send`, `term_send_file`, `term_read`, `term_screen`, `term_list`,
+`term_close` (see below).
 
 ### Machines without EDA: the terminal agent
 

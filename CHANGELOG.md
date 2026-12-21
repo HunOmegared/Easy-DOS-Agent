@@ -15,6 +15,11 @@ a Windows named pipe (an 86Box serial port set to Named Pipe),
   on the Centurion minicomputer emulator (a program typed into the diagnostic
   monitor, read back and run) and on MS-DOS 6.22 in 86Box with CTTY COM1 over
   a named pipe (DIR, a file written and read back, CTTY CON at the end).
+* `term_send_file` types a text file line by line in the background, waiting
+  for the prompt after each line. With it the 86Box machine's EDA 0.1 was
+  updated over the serial console alone: EDA.COM and CHAT.COM typed into DEBUG
+  as `E` lines (1202 lines, about 6 minutes), written with `W`, checked byte
+  for byte, swapped and started.
 * **Mouse:** `dos_mouse` / `edahost mouse` move the mouse and click, as if a
   PS/2 mouse were used: new agent operation MOUSE feeds PS/2 packets through
   the keyboard controller (command D3h, raises IRQ 12), so mouse drivers and
