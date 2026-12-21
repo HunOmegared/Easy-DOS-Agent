@@ -1403,3 +1403,31 @@ func TestTerm(t *testing.T) {
 		t.Fatalf("list: %q", out)
 	}
 }
+
+func TestTermSendFile(t *testing.T) {
+	addr := fakeConsole(t)
+	s := &Selector{}
+	if _, err := findTool("term_open").Run(s, map[string]any{"target": "tcp:" + addr, "name": "file", "wait_ms": 300.0}); err != nil {
+		t.Fatal(err)
+	}
+	defer findTool("term_close").Run(s, map[string]any{"console": "file"})
+	f := filepath.Join(t.TempDir(), "lines.txt")
+	os.WriteFile(f, []byte("one\r\ntwo\r\nthree\r\n"), 0o644)
+	out, err := findTool("term_send_file").Run(s, map[string]any{"console": "file", "local_path": f, "line_wait_for": "> "})
+	if err != nil || !strings.Contains(out, "3 lines") {
+		t.Fatalf("%q %v", out, err)
+	}
+	for i := 0; i < 50; i++ {
+		l, _ := findTool("term_list").Run(s, nil)
+		if strings.Contains(l, "done lines.txt: 3 lines") {
+			scr, _ := findTool("term_screen").Run(s, map[string]any{"console": "file"})
+			if !strings.Contains(scr, "you said one") || !strings.Contains(scr, "you said three") {
+				t.Fatalf("screen %q", scr)
+			}
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	l, _ := findTool("term_list").Run(s, nil)
+	t.Fatalf("not done: %q", l)
+}

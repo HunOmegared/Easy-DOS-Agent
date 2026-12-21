@@ -106,15 +106,17 @@ type Console struct {
 	serial serialPort
 	telnet bool
 
-	mu     sync.Mutex
-	out    []byte // cleaned output, the last maxConsoleText bytes
-	base   int    // bytes dropped from the front of out
-	readAt int    // absolute position up to which term_read has returned
-	lastRx time.Time
-	closed bool
-	err    error
-	log    *os.File
-	clean  cleaner
+	mu      sync.Mutex
+	out     []byte // cleaned output, the last maxConsoleText bytes
+	base    int    // bytes dropped from the front of out
+	readAt  int    // absolute position up to which term_read has returned
+	lastRx  time.Time
+	closed  bool
+	err     error
+	log     *os.File
+	clean   cleaner
+	job     string // what term_send_file is doing, for term_list
+	stopJob bool
 }
 
 const maxConsoleText = 1 << 20
@@ -739,6 +741,57 @@ func init() {
 			},
 		},
 		Tool{
+			Name: "term_send_file",
+			Description: "Types a text file from this PC on an open console, line by line, in the background (long " +
+				"files take minutes; the call returns at once). Use it to enter a program or a DEBUG script on an " +
+				"old machine. After each line it waits for line_wait_for (the program's prompt) before the next. " +
+				"Follow it with term_list (progress) and term_read; stop: true stops it. Lines are sent as they " +
+				"are, without {KEY} names.",
+			Params: []Param{consoleParam,
+				{Name: "local_path", Type: "string", Description: "The text file on this PC."},
+				{Name: "line_wait_for", Type: "string", Description: "Wait for this after each line before the next (e.g. \"-\" for DEBUG); default: wait until the line is echoed back and the machine is quiet for 200 ms."},
+				{Name: "line_timeout_s", Type: "integer", Description: "Give up when a line gets no answer for this long (1-120, default 15)."},
+				{Name: "stop", Type: "boolean", Description: "Stop a file that is being sent."}},
+			Run: func(s *Selector, args map[string]any) (string, error) {
+				c, err := getConsole(str(args, "console"))
+				if err != nil {
+					return "", err
+				}
+				if b, _ := args["stop"].(bool); b {
+					c.mu.Lock()
+					c.stopJob = true
+					c.mu.Unlock()
+					return "stopping", nil
+				}
+				c.mu.Lock()
+				busy := c.job != "" && !strings.HasPrefix(c.job, "done") && !strings.HasPrefix(c.job, "stopped") && !strings.HasPrefix(c.job, "failed")
+				c.mu.Unlock()
+				if busy {
+					return "", errors.New("a file is being sent already (term_list shows it); stop it first")
+				}
+				data, err := os.ReadFile(str(args, "local_path"))
+				if err != nil {
+					return "", err
+				}
+				text := strings.ReplaceAll(string(data), "\r\n", "\n")
+				lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+				wait := str(args, "line_wait_for")
+				lt := 15
+				if v, ok := num(args, "line_timeout_s"); ok {
+					lt = v
+				}
+				if lt < 1 || lt > 120 {
+					return "", errors.New("line_timeout_s must be between 1 and 120")
+				}
+				c.mu.Lock()
+				c.stopJob = false
+				c.job = fmt.Sprintf("sending %s: line 0 of %d", filepath.Base(str(args, "local_path")), len(lines))
+				c.mu.Unlock()
+				go c.sendLines(filepath.Base(str(args, "local_path")), lines, wait, time.Duration(lt)*time.Second)
+				return fmt.Sprintf("sending %d lines in the background; term_list shows how far it is", len(lines)), nil
+			},
+		},
+		Tool{
 			Name:        "term_list",
 			Description: "Lists the open consoles.",
 			Run: func(s *Selector, args map[string]any) (string, error) {
@@ -758,6 +811,11 @@ func init() {
 					if c.isClosed() {
 						state = "closed"
 					}
+					c.mu.Lock()
+					if c.job != "" {
+						state += "; " + c.job
+					}
+					c.mu.Unlock()
 					fmt.Fprintf(&b, "%s: %s (%s)\n", n, c.Target, state)
 				}
 				if b.Len() == 0 {
@@ -783,6 +841,62 @@ func init() {
 			},
 		},
 	)
+}
+
+// sendLines is term_send_file's background part.
+func (c *Console) sendLines(name string, lines []string, wait string, timeout time.Duration) {
+	set := func(f string, a ...any) {
+		c.mu.Lock()
+		c.job = fmt.Sprintf(f, a...)
+		c.mu.Unlock()
+	}
+	for i, line := range lines {
+		c.mu.Lock()
+		stop := c.stopJob
+		c.mu.Unlock()
+		if stop {
+			set("stopped %s at line %d of %d", name, i, len(lines))
+			return
+		}
+		pos := c.endPos()
+		data := append([]byte(line), c.Enter...)
+		if err := c.sendRaw(data); err != nil {
+			set("failed %s at line %d of %d: %v", name, i+1, len(lines), err)
+			return
+		}
+		var re *regexp.Regexp
+		if wait != "" {
+			re = regexp.MustCompile(regexp.QuoteMeta(wait))
+		}
+		got, found := c.WaitOutput(pos, re, 200*time.Millisecond, timeout)
+		if (re != nil && !found) || (re == nil && strings.TrimSpace(got) == "") {
+			set("failed %s at line %d of %d: no answer within %v", name, i+1, len(lines), timeout)
+			return
+		}
+		set("sending %s: line %d of %d", name, i+1, len(lines))
+	}
+	set("done %s: %d lines", name, len(lines))
+}
+
+// sendRaw writes bytes as they are (no {KEY} names), with the character delay.
+func (c *Console) sendRaw(b []byte) error {
+	if c.isClosed() {
+		return c.closedErr()
+	}
+	if c.telnet {
+		b = []byte(strings.ReplaceAll(string(b), "\xff", "\xff\xff"))
+	}
+	if c.Delay <= 0 {
+		_, err := c.conn.Write(b)
+		return err
+	}
+	for i := range b {
+		if _, err := c.conn.Write(b[i : i+1]); err != nil {
+			return err
+		}
+		time.Sleep(c.Delay)
+	}
+	return nil
 }
 
 // runTerm is "edahost term": what the machine says is printed, each line
