@@ -240,6 +240,28 @@ verzióval működik. Egy 0.2 előtti tesztváltozatot egyszer még a saját
 is működnek az mTCP-s programok (Easy Commander, FTP, PING stb.). Az EDA-t
 töltsd be előbb, utánuk a többit.
 
+## Hálókártya nélkül: a teljes EDA soros kábelen (SLIP)
+
+Hálókártya nélküli DOS-os gépen is futhat az EDA, null-modem kábelen át: a
+soros portra az EtherSLIP packet driver (`ETHERSL.COM`, a Crynwr-gyűjteményből,
+pl. a FreeDOS `crynwr.zip`-jéből) kerül, az mTCP fix címet kap, és erre jön az
+EDA. A host a PC soros portján beszéli a SLIP-et. Így minden `dos_*` eszköz
+működik, csak lassabban (9600 bauddal kb. 800 bájt másodpercenként).
+
+A DOS-os gépen (COM1, 3F8h, IRQ 4, 115200 baud):
+
+```
+ETHERSL 0x61 4 0x3f8 115200
+SET MTCPCFG=C:\MTCP\SLIP.CFG     (PACKETINT 0x61, IPADDR 192.168.99.2,
+EDA                                NETMASK 255.255.255.0, GATEWAY 192.168.99.1)
+```
+
+A PC-n kérd meg az AI-t: *„Nyiss SLIP-et a COM3-on 115200 bauddal.”*, vagy
+indítsd a hostot `-slip COM3:115200` kapcsolóval (az MCP-beállításban:
+`"args": ["-slip", "COM3:115200", "mcp"]`). 86Box-ban named pipe-on
+(`pipe:86box_com1`) 9600 bauddal kipróbálva: képernyő, parancsok, egy 19 KB-os
+fájl bájtra pontosan kb. 24 másodperc alatt.
+
 ## Gépek EDA nélkül: a terminál-ügynök
 
 Az AI olyan gépet is tud kezelni, amin nem fut EDA, csak egy **soros

@@ -233,6 +233,30 @@ Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_screenshot`,
 `term_send`, `term_send_file`, `term_read`, `term_screen`, `term_list`,
 `term_close` (see below).
 
+### No network card: the whole agent over a serial cable (SLIP)
+
+A DOS machine without a network card can still run EDA, over a null-modem
+cable: load the EtherSLIP packet driver (`ETHERSL.COM` from the Crynwr
+collection, e.g. FreeDOS's `crynwr.zip`) on its serial port, give mTCP a
+fixed address, load EDA, and let the host speak SLIP on the PC's serial port.
+Every dos_* tool works then, just slower (about 800 bytes per second at 9600
+baud).
+
+On the DOS machine (COM1 at 3F8h, IRQ 4, 115200 baud here):
+
+```
+ETHERSL 0x61 4 0x3f8 115200
+SET MTCPCFG=C:\MTCP\SLIP.CFG     (PACKETINT 0x61, IPADDR 192.168.99.2,
+EDA                                NETMASK 255.255.255.0, GATEWAY 192.168.99.1)
+```
+
+On the PC: ask the AI to *"open SLIP on COM3 at 115200"* (`dos_slip_open`), or
+start the host with `-slip COM3:115200` (in the MCP config: `"args": ["-slip",
+"COM3:115200", "mcp"]`). Other addresses: `-slip
+COM3:115200,10.9.0.1/24,10.9.0.2`. Tried in 86Box over a named pipe
+(`pipe:86box_com1`) at 9600 baud: screen, commands, a 19 KB file copied back
+byte for byte in about 24 seconds.
+
 ### Machines without EDA: the terminal agent
 
 The host can also use any machine through its **serial console**, with
