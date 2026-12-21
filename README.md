@@ -248,8 +248,7 @@ console port, with a null-modem cable where needed, then ask the AI, e.g.
 `/dev/ttyUSB0:115200`, `tcp:host:port` for telnet consoles (emulators such
 as the Centurion emulator's `-l`), or `pipe:NAME` for a Windows named pipe:
 set an 86Box serial port to *Named Pipe* (server) and try it on a DOS machine
-in 86Box with `CTTY COM1`.
-comes is also logged in `%AppData%\EasyDOSAgent\consoles\`.
+in 86Box with `CTTY COM1`. Everything that comes is also logged in `%AppData%\EasyDOSAgent\consoles\`.
 
 Without an AI: `edahost term COM3:9600` is a simple terminal (`~.` quits).
 
