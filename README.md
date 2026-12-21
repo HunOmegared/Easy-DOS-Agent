@@ -245,8 +245,10 @@ Connect a serial port of the PC (or a USB serial adapter) to the machine's
 console port, with a null-modem cable where needed, then ask the AI, e.g.
 *"open COM3 at 9600 baud and see what the machine says"*. Targets:
 `COM3:9600` (8N1 by default), `COM1:19200:7E1`, `COM4:9600:rtscts`,
-`/dev/ttyUSB0:115200`, or `tcp:host:port` for telnet consoles (emulators such
-as 86Box serial-to-TCP or the Centurion emulator's `-l`). Everything that
+`/dev/ttyUSB0:115200`, `tcp:host:port` for telnet consoles (emulators such
+as the Centurion emulator's `-l`), or `pipe:NAME` for a Windows named pipe:
+set an 86Box serial port to *Named Pipe* (server) and try it on a DOS machine
+in 86Box with `CTTY COM1`.
 comes is also logged in `%AppData%\EasyDOSAgent\consoles\`.
 
 Without an AI: `edahost term COM3:9600` is a simple terminal (`~.` quits).

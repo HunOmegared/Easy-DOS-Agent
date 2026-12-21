@@ -253,7 +253,9 @@ Kösd össze a PC soros portját (vagy egy USB–soros átalakítót) a gép
 konzolportjával (ha kell, null-modem kábellel), és kérd az AI-t, például:
 *„Nyisd meg a COM3-at 9600 bauddal, és nézd meg, mit ír a gép.”* A beállítás
 megadása: `COM3:9600` (alapból 8N1), `COM1:19200:7E1`, `COM4:9600:rtscts`,
-vagy telnetes konzolhoz `tcp:gép:port`. Minden, ami a vonalon jön, naplóba
+telnetes konzolhoz `tcp:gép:port`, Windowsos named pipe-hoz `pipe:NÉV`
+(így egy 86Box-os gép soros portja is kipróbálható: a portot „Named Pipe”
+(szerver) eszközre kell állítani, a DOS-ban pedig `CTTY COM1`). Minden, ami a vonalon jön, naplóba
 is kerül: `%AppData%\EasyDOSAgent\consoles\`.
 
 AI nélkül: `edahost term COM3:9600` egy egyszerű terminál (kilépés: `~.`).

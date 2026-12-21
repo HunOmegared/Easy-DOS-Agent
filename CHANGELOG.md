@@ -5,7 +5,8 @@
 * **Terminal agent:** `term_open`, `term_send`, `term_read`, `term_screen`,
   `term_list`, `term_close` let an AI use any machine through its serial
   console (COM ports on Windows, /dev/tty* on Linux, settings such as
-  9600:7E1, RTS/CTS, XON/XOFF, serial break) or a telnet console (emulators),
+  9600:7E1, RTS/CTS, XON/XOFF, serial break), a telnet console (emulators) or
+a Windows named pipe (an 86Box serial port set to Named Pipe),
   with nothing running on the machine. Output is gathered in the background,
   cleaned (bit 7, CR/LF, ANSI sequences) and logged on the PC; term_send waits
   for a prompt, a regular expression or a quiet line. `edahost term TARGET`
