@@ -46,6 +46,14 @@ type SerialConfig struct {
 func parseTarget(t string) (serial *SerialConfig, tcpAddr string, err error) {
 	t = strings.TrimSpace(t)
 	low := strings.ToLower(t)
+	if strings.HasPrefix(low, "pipe:") {
+		name := t[5:]
+		name = strings.TrimPrefix(name, `\\.\pipe\`)
+		if name == "" {
+			return nil, "", fmt.Errorf("%q: give the pipe's name, e.g. pipe:86box_com1", t)
+		}
+		return nil, "pipe:" + name, nil
+	}
 	if strings.HasPrefix(low, "tcp:") || strings.HasPrefix(low, "telnet:") {
 		addr := t[strings.Index(t, ":")+1:]
 		addr = strings.TrimPrefix(addr, "//")
@@ -148,6 +156,12 @@ func OpenConsole(name, target, enter string, delay time.Duration, bit7 bool) (*C
 			return nil, err
 		}
 		c.conn, c.serial = p, p
+	} else if strings.HasPrefix(addr, "pipe:") {
+		p, err := openPipe(addr[5:])
+		if err != nil {
+			return nil, err
+		}
+		c.conn = p
 	} else {
 		conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
 		if err != nil {
@@ -505,7 +519,7 @@ func (c *Console) Close() {
 	}
 	c.mu.Unlock()
 	if !already {
-		c.conn.Close()
+		go c.conn.Close() // a named pipe may take a moment to give up a waiting read
 	}
 }
 
@@ -562,7 +576,8 @@ func init() {
 			Description: "Opens a machine's terminal line: a serial port of this PC, or a telnet port (an emulator, " +
 				"a terminal server). Then term_send types on it and returns what the machine answers, as a person at a " +
 				"terminal would. Nothing has to run on the machine. Examples: COM3:9600 (8N1), COM1:19200:7E1, " +
-				"COM4:9600:rtscts, /dev/ttyUSB0:115200, tcp:127.0.0.1:2323. Everything that comes is also written to " +
+				"COM4:9600:rtscts, /dev/ttyUSB0:115200, tcp:127.0.0.1:2323, pipe:NAME (a Windows named pipe, e.g. an " +
+				"86Box serial port set to Named Pipe). Everything that comes is also written to " +
 				"%AppData%\\EasyDOSAgent\\consoles\\<name>.log on the PC. Old or unknown machines: read the manuals " +
 				"first if you can, and ask the user before anything that writes to disks, formats or deletes.",
 			Params: []Param{
