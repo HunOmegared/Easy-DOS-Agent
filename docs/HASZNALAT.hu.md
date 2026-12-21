@@ -212,6 +212,7 @@ edahost rm C:\REGI.TXT               törlés (előtte mentés a PC-re)
 edahost mkdir C:\GAMES               mappa létrehozása
 edahost reboot                       újraindítás, megvárja az EDA-t
 edahost -agent RETRO486 screen       gép kiválasztása név vagy IP alapján
+edahost term COM3:9600               terminál egy soros konzolon (EDA nélkül)
 ```
 
 Különleges billentyűk gépeléskor: `{ENTER} {ESC} {TAB} {BS} {UP} {DOWN}
@@ -238,6 +239,29 @@ verzióval működik. Egy 0.2 előtti tesztváltozatot egyszer még a saját
 **Más hálózati programok:** az EDA megosztja a packet drivert, így mellette
 is működnek az mTCP-s programok (Easy Commander, FTP, PING stb.). Az EDA-t
 töltsd be előbb, utánuk a többit.
+
+## Gépek EDA nélkül: a terminál-ügynök
+
+Az AI olyan gépet is tud kezelni, amin nem fut EDA, csak egy **soros
+konzolja** van: gépel rajta, és elolvassa, amit a gép visszaír, mintha egy
+ember ülne a terminál előtt. Jó hálókártya nélküli gépekhez, nem DOS-os
+gépekhez is: DOS-os PC `CTTY COM1`-gyel, miniszámítógépek (a Centurion
+emulátorán kipróbálva: program betöltése a diagnosztikai monitoron át,
+visszaolvasás, indítás), régi Unix-gépek.
+
+Kösd össze a PC soros portját (vagy egy USB–soros átalakítót) a gép
+konzolportjával (ha kell, null-modem kábellel), és kérd az AI-t, például:
+*„Nyisd meg a COM3-at 9600 bauddal, és nézd meg, mit ír a gép.”* A beállítás
+megadása: `COM3:9600` (alapból 8N1), `COM1:19200:7E1`, `COM4:9600:rtscts`,
+vagy telnetes konzolhoz `tcp:gép:port`. Minden, ami a vonalon jön, naplóba
+is kerül: `%AppData%\EasyDOSAgent\consoles\`.
+
+AI nélkül: `edahost term COM3:9600` egy egyszerű terminál (kilépés: `~.`).
+
+Az AI itt csak azt látja, amit a gép a vonalra kiír: képernyőmemóriát,
+fájlokat nem, hacsak a gép saját programjai meg nem mutatják őket. Egy
+ritka, kevéssé ismert gépnél adj neki kézikönyveket, és lemezre írás előtt
+kérdeznie kell.
 
 ## 86Box és más NAT mögötti gépek
 

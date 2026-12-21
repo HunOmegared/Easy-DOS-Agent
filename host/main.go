@@ -42,6 +42,8 @@ Commands:
   rm C:\FILE               delete a file (backed up first)
   mkdir C:\DIR             create a directory
   reboot                   restart the DOS machine and wait for the agent
+  term TARGET              a simple terminal on a serial port or telnet console
+                           (COM3:9600, /dev/ttyUSB0:9600:7E1, tcp:host:port); ~. quits
   mcp                      run as an MCP server on stdin/stdout (for AI agents)
 
 Options:
@@ -76,6 +78,13 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	sel := &Selector{Port: *port, Fixed: *agent, Wait: 1500 * time.Millisecond}
 	defer sel.Close()
 
+	if args[0] == "term" {
+		if len(args) != 2 {
+			fmt.Fprintln(stderr, "usage: edahost term COM3:9600 | /dev/ttyUSB0:9600:7E1 | tcp:host:port")
+			return 2
+		}
+		return runTerm(args[1], stdin, stdout, stderr)
+	}
 	if args[0] == "mcp" {
 		if err := serveMCP(sel, stdin, stdout, stderr); err != nil {
 			fmt.Fprintln(stderr, "edahost:", err)

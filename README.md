@@ -167,6 +167,7 @@ edahost rm C:\OLD.TXT                delete (backed up on the PC first)
 edahost mkdir C:\GAMES               create a directory
 edahost reboot                       restart the DOS machine, wait for the agent
 edahost -agent RETRO486 screen       pick a machine by name (or IP address)
+edahost term COM3:9600               a terminal on a serial console (no EDA needed)
 ```
 
 `type` puts text into the BIOS keyboard buffer and sends special keys
@@ -228,7 +229,32 @@ Tools: `dos_list_agents`, `dos_info`, `dos_screen`, `dos_screenshot`,
 `dos_run`, `dos_type`, `dos_mouse`, `dos_peek`,
 `dos_list_dir`, `dos_read_file`, `dos_write_file`, `dos_delete_file`,
 `dos_make_dir`, `dos_copy_to_dos`, `dos_copy_from_dos`, `dos_reboot`,
-`dos_wait_message`, `dos_reply`.
+`dos_wait_message`, `dos_reply`; for serial consoles `term_open`,
+`term_send`, `term_read`, `term_screen`, `term_list`, `term_close` (see below).
+
+### Machines without EDA: the terminal agent
+
+The host can also use any machine through its **serial console**, with
+nothing running on the machine: the AI types and reads what comes back, as a
+person at a terminal would. Good for machines without a network card or
+without DOS: a DOS PC with `CTTY COM1`, minicomputers (it was tried on the
+Centurion emulator: loading a program through the diagnostic monitor,
+reading it back, running it), old Unix boxes, terminal servers.
+
+Connect a serial port of the PC (or a USB serial adapter) to the machine's
+console port, with a null-modem cable where needed, then ask the AI, e.g.
+*"open COM3 at 9600 baud and see what the machine says"*. Targets:
+`COM3:9600` (8N1 by default), `COM1:19200:7E1`, `COM4:9600:rtscts`,
+`/dev/ttyUSB0:115200`, or `tcp:host:port` for telnet consoles (emulators such
+as 86Box serial-to-TCP or the Centurion emulator's `-l`). Everything that
+comes is also logged in `%AppData%\EasyDOSAgent\consoles\`.
+
+Without an AI: `edahost term COM3:9600` is a simple terminal (`~.` quits).
+
+The AI sees only what the machine sends on the line: no screen memory, no
+files, unless the machine's own programs show them. On a machine nobody knows
+well, give the AI the manuals, and expect it to ask before anything that
+writes to disks.
 
 ### Chatting from the DOS machine
 

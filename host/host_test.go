@@ -1278,3 +1278,128 @@ func TestMouse(t *testing.T) {
 		t.Fatalf("packets % x, want % x", got, want)
 	}
 }
+
+func TestParseTarget(t *testing.T) {
+	sc, _, err := parseTarget("COM3:19200:7E1:rtscts")
+	if err != nil || sc.Device != "COM3" || sc.Baud != 19200 || sc.DataBits != 7 || sc.Parity != 'E' || sc.StopBits != 1 || !sc.RTSCTS {
+		t.Fatalf("%+v %v", sc, err)
+	}
+	sc, _, err = parseTarget("/dev/ttyUSB0")
+	if err != nil || sc.Baud != 9600 || sc.Parity != 'N' {
+		t.Fatalf("%+v %v", sc, err)
+	}
+	_, addr, err := parseTarget("tcp:127.0.0.1:2323")
+	if err != nil || addr != "127.0.0.1:2323" {
+		t.Fatalf("%q %v", addr, err)
+	}
+	if _, _, err := parseTarget("COM3:fast"); err == nil {
+		t.Fatal("bad setting accepted")
+	}
+}
+
+func TestCleaner(t *testing.T) {
+	var c cleaner
+	got := string(c.feed([]byte("\xc8\xe9\r\n\x1b[2Jok\x0cX\rY\n\rZ\x07ab\x08c")))
+	want := "Hi\nok\n[clear screen]\nX\nY\nZ[bell]ac"
+	if got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// fakeConsole: a telnet server with a monitor-like prompt.
+func fakeConsole(t *testing.T) string {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// telnet negotiation, then a banner with bit 7 set
+		conn.Write([]byte{255, 251, 1, 255, 253, 24})
+		conn.Write([]byte("\xd2\xc5\xc1\xc4\xd9\r\n> "))
+		buf := make([]byte, 256)
+		line := ""
+		for {
+			n, err := conn.Read(buf)
+			if err != nil {
+				return
+			}
+			for _, b := range buf[:n] {
+				switch {
+				case b == 255:
+					continue
+				case b == '\r':
+					conn.Write([]byte("\r\n"))
+					switch line {
+					case "slow":
+						time.Sleep(300 * time.Millisecond)
+						conn.Write([]byte("part 1\r\n"))
+						time.Sleep(300 * time.Millisecond)
+						conn.Write([]byte("part 2\r\n> "))
+					default:
+						conn.Write([]byte("you said " + line + "\r\n> "))
+					}
+					line = ""
+				case b == 3:
+					conn.Write([]byte("^C\r\n> "))
+				case b >= 32 && b < 127:
+					line += string(b)
+					conn.Write([]byte{b}) // echo
+				}
+			}
+		}
+	}()
+	return l.Addr().String()
+}
+
+func TestTerm(t *testing.T) {
+	addr := fakeConsole(t)
+	s := &Selector{}
+	call := func(name string, args map[string]any) string {
+		t.Helper()
+		out, err := findTool(name).Run(s, args)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return out
+	}
+	out := call("term_open", map[string]any{"target": "tcp:" + addr, "name": "fake", "wait_ms": 300.0})
+	if !strings.Contains(out, "READY") {
+		t.Fatalf("open: %q", out)
+	}
+	out = call("term_send", map[string]any{"text": "hello\n", "wait_for": "> "})
+	if !strings.Contains(out, "you said hello") || strings.Contains(out, "\xff") {
+		t.Fatalf("send: %q", out)
+	}
+	out = call("term_send", map[string]any{"text": "slow{ENTER}", "wait_for": `part 2\s*\n>`, "regex": true})
+	if !strings.Contains(out, "part 1") || !strings.Contains(out, "part 2") {
+		t.Fatalf("slow: %q", out)
+	}
+	out = call("term_send", map[string]any{"text": "{CTRL+C}", "idle_ms": 300.0})
+	if !strings.Contains(out, "^C") {
+		t.Fatalf("ctrl-c: %q", out)
+	}
+	out = call("term_read", map[string]any{})
+	if out != "nothing new" {
+		t.Fatalf("read: %q", out)
+	}
+	out = call("term_screen", map[string]any{"lines": 3.0})
+	if !strings.Contains(out, "^C") {
+		t.Fatalf("screen: %q", out)
+	}
+	out = call("term_send", map[string]any{"text": "x{ENTER}", "wait_for": "never", "timeout_s": 1.0})
+	if !strings.Contains(out, "did not appear") {
+		t.Fatalf("timeout: %q", out)
+	}
+	if _, err := findTool("term_send").Run(s, map[string]any{"text": "{NOPE}"}); err == nil {
+		t.Fatal("unknown key accepted")
+	}
+	call("term_close", map[string]any{})
+	if out := call("term_list", map[string]any{}); !strings.Contains(out, "no consoles") {
+		t.Fatalf("list: %q", out)
+	}
+}

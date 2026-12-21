@@ -2,6 +2,16 @@
 
 ## Next
 
+* **Terminal agent:** `term_open`, `term_send`, `term_read`, `term_screen`,
+  `term_list`, `term_close` let an AI use any machine through its serial
+  console (COM ports on Windows, /dev/tty* on Linux, settings such as
+  9600:7E1, RTS/CTS, XON/XOFF, serial break) or a telnet console (emulators),
+  with nothing running on the machine. Output is gathered in the background,
+  cleaned (bit 7, CR/LF, ANSI sequences) and logged on the PC; term_send waits
+  for a prompt, a regular expression or a quiet line. `edahost term TARGET`
+  is a plain terminal. No new dependencies: the serial ports are driven with
+  the Win32 and Linux calls directly. Tried on the Centurion minicomputer
+  emulator: a program typed into the diagnostic monitor, read back and run.
 * **Mouse:** `dos_mouse` / `edahost mouse` move the mouse and click, as if a
   PS/2 mouse were used: new agent operation MOUSE feeds PS/2 packets through
   the keyboard controller (command D3h, raises IRQ 12), so mouse drivers and
