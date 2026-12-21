@@ -29,6 +29,52 @@ type Transport struct {
 	seq     uint16
 	waiters map[uint16]chan incoming
 	beacons map[string]beaconSeen
+	slips   []*slipEntry
+}
+
+// slipEntry is a SLIP link and the address of the DOS machine at its end.
+type slipEntry struct {
+	link  *SlipLink
+	dosIP net.IP
+}
+
+// AddSlip starts using a SLIP link; dosIP is the DOS machine's address on it
+// (asked directly instead of a broadcast, which EtherSLIP may not pass on).
+func (t *Transport) AddSlip(l *SlipLink, dosIP net.IP) {
+	t.mu.Lock()
+	t.slips = append(t.slips, &slipEntry{l, dosIP.To4()})
+	t.mu.Unlock()
+	go l.run(t.LocalPort(), t.handle)
+}
+
+// RemoveSlip stops using a link and closes it.
+func (t *Transport) RemoveSlip(l *SlipLink) {
+	t.mu.Lock()
+	for i, e := range t.slips {
+		if e.link == l {
+			t.slips = append(t.slips[:i], t.slips[i+1:]...)
+			break
+		}
+	}
+	t.mu.Unlock()
+	l.Close()
+}
+
+// Slips lists the SLIP links in use.
+func (t *Transport) Slips() []*slipEntry {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]*slipEntry(nil), t.slips...)
+}
+
+// slipFor returns the link an address is reached through, or nil.
+func (t *Transport) slipFor(ip net.IP) *SlipLink {
+	for _, e := range t.Slips() {
+		if !ip.To4().Equal(net.IPv4bcast) && e.link.reaches(ip) {
+			return e.link
+		}
+	}
+	return nil
 }
 
 type beaconSeen struct {
@@ -55,11 +101,27 @@ func NewTransport(port int) (*Transport, error) {
 	return t, nil
 }
 
-func (t *Transport) Close() { t.conn.Close() }
+func (t *Transport) Close() {
+	for _, e := range t.Slips() {
+		e.link.Close()
+	}
+	t.conn.Close()
+}
 
 func (t *Transport) LocalPort() int { return t.conn.LocalAddr().(*net.UDPAddr).Port }
 
 func (t *Transport) send(pkt []byte, to *net.UDPAddr) error {
+	if l := t.slipFor(to.IP); l != nil {
+		return l.send(pkt, t.LocalPort(), to)
+	}
+	if to.IP.To4() != nil && to.IP.To4().Equal(net.IPv4bcast) {
+		// a broadcast also asks the machines on the SLIP links, directly
+		for _, e := range t.Slips() {
+			if e.dosIP != nil {
+				e.link.send(pkt, t.LocalPort(), &net.UDPAddr{IP: e.dosIP, Port: to.Port})
+			}
+		}
+	}
 	_, err := t.conn.WriteToUDP(pkt, to)
 	return err
 }
@@ -95,28 +157,31 @@ func (t *Transport) read() {
 			}
 			return // closed
 		}
-		r, err := decodeReply(buf[:n])
-		if err != nil {
-			continue
+		t.handle(from, append([]byte(nil), buf[:n]...))
+	}
+}
+
+// handle takes a packet from an agent (UDP or a SLIP link).
+func (t *Transport) handle(from *net.UDPAddr, pkt []byte) {
+	r, err := decodeReply(pkt)
+	if err != nil {
+		return
+	}
+	if r.op == opBeacon {
+		if h, err := parseHello(r.data); err == nil {
+			t.mu.Lock()
+			t.beacons[from.String()] = beaconSeen{Found{Addr: from, Hello: h}, time.Now()}
+			t.mu.Unlock()
 		}
-		data := append([]byte(nil), r.data...)
-		r.data = data
-		if r.op == opBeacon {
-			if h, err := parseHello(r.data); err == nil {
-				t.mu.Lock()
-				t.beacons[from.String()] = beaconSeen{Found{Addr: from, Hello: h}, time.Now()}
-				t.mu.Unlock()
-			}
-			continue
-		}
-		t.mu.Lock()
-		ch := t.waiters[r.seq]
-		t.mu.Unlock()
-		if ch != nil {
-			select {
-			case ch <- incoming{from, r}:
-			default:
-			}
+		return
+	}
+	t.mu.Lock()
+	ch := t.waiters[r.seq]
+	t.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- incoming{from, r}:
+		default:
 		}
 	}
 }

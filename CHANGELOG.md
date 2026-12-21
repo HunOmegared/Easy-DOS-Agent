@@ -2,6 +2,13 @@
 
 ## Next
 
+* **SLIP: the whole agent over a serial cable.** A DOS machine without a
+  network card runs the EtherSLIP packet driver and EDA.COM as usual; the host
+  speaks SLIP on its serial port (`dos_slip_open`, or `edahost -slip
+  COM3:115200`), so every dos_* tool works through the cable, no Linux or
+  network needed. Default addresses: PC 192.168.99.1, DOS machine
+  192.168.99.2 (asked directly, as EtherSLIP may not pass broadcasts on).
+  Longer timeouts on serial links.
 * **Terminal agent:** `term_open`, `term_send`, `term_read`, `term_screen`,
   `term_list`, `term_close` let an AI use any machine through its serial
   console (COM ports on Windows, /dev/tty* on Linux, settings such as

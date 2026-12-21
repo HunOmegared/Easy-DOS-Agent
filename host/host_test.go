@@ -1431,3 +1431,91 @@ func TestTermSendFile(t *testing.T) {
 	l, _ := findTool("term_list").Run(s, nil)
 	t.Fatalf("not done: %q", l)
 }
+
+// fakeSlipLine: the far end of a serial cable with EtherSLIP and an agent on it.
+func fakeSlipLine(t *testing.T, f *fakeAgent, dosIP net.IP) string {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var dec slipDecoder
+		buf := make([]byte, 4096)
+		for {
+			n, err := conn.Read(buf)
+			if err != nil {
+				return
+			}
+			dec.feed(buf[:n], func(fr []byte) {
+				src, dport, p, ok := parseUDP(fr)
+				if !ok || dport != 6510 || len(p) < 6 || p[0] != 'E' || p[1] != 'D' {
+					return
+				}
+				if !net.IP(fr[16:20]).Equal(dosIP) {
+					return // EDA takes only packets for its own address
+				}
+				op, args := p[3], p[6:]
+				out := append([]byte{'E', 'D', 1, op | 0x80, p[4], p[5], 0}, f.handle(op, args)...)
+				if f.status != 0 {
+					out[6] = f.status
+					out = out[:7]
+					f.status = 0
+				}
+				conn.Write(slipEncode(udpPacket(1, dosIP, src.IP, 6510, src.Port, out)))
+			})
+		}
+	}()
+	return l.Addr().String()
+}
+
+func TestSlip(t *testing.T) {
+	f := newFakeAgent(t)
+	f.name = "LAPTOP286"
+	addr := fakeSlipLine(t, f, net.IPv4(10, 9, 0, 2))
+	s := &Selector{Port: 6510, ListenPort: -1, Wait: 600 * time.Millisecond}
+	defer s.Close()
+	out, err := findTool("dos_slip_open").Run(s, map[string]any{"target": "tcp:" + addr, "host_ip": "10.9.0.1/24", "dos_ip": "10.9.0.2"})
+	if err != nil || !strings.Contains(out, "LAPTOP286") {
+		t.Fatalf("open: %q %v", out, err)
+	}
+	found, err := s.Discover()
+	if err != nil || len(found) != 1 || found[0].Hello.Name != "LAPTOP286" {
+		t.Fatalf("discover: %v %v", found, err)
+	}
+	out, err = findTool("dos_screen").Run(s, map[string]any{})
+	if err != nil || !strings.Contains(out, "C:\\>ver") {
+		t.Fatalf("screen: %q %v", out, err)
+	}
+	if _, err := findTool("dos_slip_open").Run(s, map[string]any{"target": "tcp:" + addr}); err == nil {
+		t.Fatal("same target opened twice")
+	}
+	out, err = findTool("dos_slip_close").Run(s, map[string]any{})
+	if err != nil || !strings.Contains(out, "closed") {
+		t.Fatalf("close: %q %v", out, err)
+	}
+}
+
+func TestSlipFraming(t *testing.T) {
+	p := []byte{1, slipEnd, 2, slipEsc, 3}
+	var got [][]byte
+	var d slipDecoder
+	enc := slipEncode(p)
+	d.feed(enc[:3], func(b []byte) { got = append(got, append([]byte(nil), b...)) })
+	d.feed(enc[3:], func(b []byte) { got = append(got, append([]byte(nil), b...)) })
+	if len(got) != 1 || string(got[0]) != string(p) {
+		t.Fatalf("% x -> %v", enc, got)
+	}
+	pkt := udpPacket(7, net.IPv4(1, 2, 3, 4), net.IPv4(5, 6, 7, 8), 1000, 6510, []byte("hi"))
+	if ipChecksum(pkt[:20]) != 0 {
+		t.Fatal("IP checksum")
+	}
+	src, dport, payload, ok := parseUDP(pkt)
+	if !ok || src.String() != "1.2.3.4:1000" || dport != 6510 || string(payload) != "hi" {
+		t.Fatalf("%v %d %q %v", src, dport, payload, ok)
+	}
+}

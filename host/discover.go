@@ -139,6 +139,10 @@ func (s *Selector) transport() (*Transport, error) {
 }
 
 func (s *Selector) newAgent(addr *net.UDPAddr) *Agent {
+	if s.tr != nil && s.tr.slipFor(addr.IP) != nil {
+		// a serial line is slow: a full reply takes over a second at 9600 baud
+		return &Agent{Addr: addr, Timeout: 3 * time.Second, Retries: 3, tr: s.tr}
+	}
 	return &Agent{Addr: addr, Timeout: 400 * time.Millisecond, Retries: 5, tr: s.tr}
 }
 

@@ -58,6 +58,8 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	agent := fs.String("agent", "", "DOS machine to use: name or IP address[:port] (default: the only one found)")
 	port := fs.Int("port", defaultPort, "UDP port of the agents")
+	slip := fs.String("slip", "", "reach a DOS machine over a serial cable with SLIP: COM3:115200 (or pipe:NAME), "+
+		"optionally with this PC's and the DOS machine's address: COM3:115200,192.168.99.1/24,192.168.99.2")
 	backups := fs.String("backups", "", "folder for copies of changed DOS files (default: %AppData%\\EasyDOSAgent\\backups)")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, usageText, hostVersion)
@@ -77,6 +79,20 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	sel := &Selector{Port: *port, Fixed: *agent, Wait: 1500 * time.Millisecond}
 	defer sel.Close()
+	if *slip != "" {
+		parts := strings.Split(*slip, ",")
+		for len(parts) < 3 {
+			parts = append(parts, "")
+		}
+		msg, err := openSlipOn(sel, parts[0], parts[1], parts[2], args[0] != "mcp")
+		if err != nil {
+			fmt.Fprintln(stderr, "edahost: -slip:", err)
+			return 1
+		}
+		if args[0] != "mcp" {
+			fmt.Fprintln(stderr, msg)
+		}
+	}
 
 	if args[0] == "term" {
 		if len(args) != 2 {
