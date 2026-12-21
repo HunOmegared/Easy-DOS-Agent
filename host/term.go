@@ -584,7 +584,7 @@ func init() {
 				{Name: "target", Type: "string", Description: "Serial port with settings, or tcp:host:port.", Required: true},
 				{Name: "name", Type: "string", Description: "A name for this console (default: console)."},
 				{Name: "enter", Type: "string", Description: "What {ENTER} and a newline send: cr (default), crlf or lf."},
-				{Name: "char_delay_ms", Type: "integer", Description: "Pause after each character sent (0-200, default 0); slow old machines may need 5-20."},
+				{Name: "char_delay_ms", Type: "integer", Description: "Pause after each character sent (0-200, default 0). DOS with CTTY COM1 needs about 20: it reads the port without a buffer and answers a fast line with \"General failure reading device COM1\" (answer F). Slow old machines may need 5-20 too."},
 				{Name: "keep_bit7", Type: "boolean", Description: "Keep bit 7 of what comes in (default: strip it; many old machines send it set)."},
 				{Name: "wait_ms", Type: "integer", Description: "Wait this long for what the machine says first (default 1000)."}},
 			Run: func(s *Selector, args map[string]any) (string, error) {

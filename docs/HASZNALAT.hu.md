@@ -255,7 +255,8 @@ konzolportjával (ha kell, null-modem kábellel), és kérd az AI-t, például:
 megadása: `COM3:9600` (alapból 8N1), `COM1:19200:7E1`, `COM4:9600:rtscts`,
 telnetes konzolhoz `tcp:gép:port`, Windowsos named pipe-hoz `pipe:NÉV`
 (így egy 86Box-os gép soros portja is kipróbálható: a portot „Named Pipe”
-(szerver) eszközre kell állítani, a DOS-ban pedig `CTTY COM1`). Minden, ami a vonalon jön, naplóba
+(szerver) eszközre kell állítani, a DOS-ban pedig `MODE COM1:9600,N,8,1` és `CTTY COM1`; a DOS puffer nélkül
+olvassa a portot, ezért lassabb gépelés kell, kb. 20 ms karakterenként). Minden, ami a vonalon jön, naplóba
 is kerül: `%AppData%\EasyDOSAgent\consoles\`.
 
 AI nélkül: `edahost term COM3:9600` egy egyszerű terminál (kilépés: `~.`).

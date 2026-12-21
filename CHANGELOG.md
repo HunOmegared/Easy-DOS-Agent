@@ -11,8 +11,10 @@ a Windows named pipe (an 86Box serial port set to Named Pipe),
   cleaned (bit 7, CR/LF, ANSI sequences) and logged on the PC; term_send waits
   for a prompt, a regular expression or a quiet line. `edahost term TARGET`
   is a plain terminal. No new dependencies: the serial ports are driven with
-  the Win32 and Linux calls directly. Tried on the Centurion minicomputer
-  emulator: a program typed into the diagnostic monitor, read back and run.
+  the Win32 and Linux calls directly (named pipes with overlapped I/O). Tried
+  on the Centurion minicomputer emulator (a program typed into the diagnostic
+  monitor, read back and run) and on MS-DOS 6.22 in 86Box with CTTY COM1 over
+  a named pipe (DIR, a file written and read back, CTTY CON at the end).
 * **Mouse:** `dos_mouse` / `edahost mouse` move the mouse and click, as if a
   PS/2 mouse were used: new agent operation MOUSE feeds PS/2 packets through
   the keyboard controller (command D3h, raises IRQ 12), so mouse drivers and
