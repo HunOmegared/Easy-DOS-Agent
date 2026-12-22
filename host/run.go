@@ -21,7 +21,11 @@ import (
 // a DOS prompt with nothing typed after it, e.g. "C:\>" or "C:\GAMES>"
 var promptRe = regexp.MustCompile(`^[A-Za-z]:\\[^>]*>$`)
 
-const runCapture = `C:\EDARUN.TMP`
+// The output file goes on the drive of the prompt (a floppy-only machine
+// has no C:).
+func captureFile(prompt string) string {
+	return prompt[:1] + `:\EDARUN.TMP`
+}
 
 // RunResult is what Run found.
 type RunResult struct {
@@ -93,7 +97,7 @@ func (a *Agent) Run(command string, timeout time.Duration, capture bool) (RunRes
 		if strings.Contains(command, ">") {
 			return RunResult{}, errors.New("the command redirects its output already; run it without capture")
 		}
-		line += " > " + runCapture
+		line += " > " + captureFile(prompt)
 	}
 	escaped := strings.NewReplacer("{", "{{", "}", "}}").Replace(line)
 	keys, err := parseKeysCP(escaped+"{ENTER}", a.CP())
@@ -124,11 +128,11 @@ func (a *Agent) Run(command string, timeout time.Duration, capture bool) (RunRes
 				res := RunResult{Finished: true, Screen: s}
 				res.Output, res.Scrolled = outputBetween(s, echo)
 				if capture {
-					data, _, err := a.ReadFile(runCapture, 1<<20)
+					data, _, err := a.ReadFile(captureFile(prompt), 1<<20)
 					if err == nil {
 						text, _ := fromDOSText(data, a.CP())
 						res.Output, res.Scrolled = strings.TrimRight(text, "\r\n "), false
-						a.Delete(runCapture)
+						a.Delete(captureFile(prompt))
 					}
 				}
 				return res, nil

@@ -11,6 +11,11 @@
   Longer timeouts on serial links. Tried in 86Box over a named pipe at 9600
   baud with EtherSLIP 11.7: screen, MEM /C, a 19 KB file copied byte for byte
   in about 24 seconds.
+  On real hardware: a Sanyo LT17 laptop (286, 1 MB, booting from a floppy)
+  with an FTDI USB serial adapter on the PC, 115200 baud, first try: a 19 KB
+  file in about 10 seconds, byte for byte.
+* `dos_run` with capture_to_file writes its temporary file on the prompt's
+  drive, not always C: (a floppy-only machine has none).
 * **Terminal agent:** `term_open`, `term_send`, `term_read`, `term_screen`,
   `term_list`, `term_close` let an AI use any machine through its serial
   console (COM ports on Windows, /dev/tty* on Linux, settings such as
