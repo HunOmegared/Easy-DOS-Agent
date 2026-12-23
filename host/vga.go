@@ -43,8 +43,11 @@ func (a *Agent) VGAState() (VGAState, error) {
 	if err != nil {
 		return VGAState{}, err
 	}
+	return parseVGAState(r.data)
+}
+
+func parseVGAState(d []byte) (VGAState, error) {
 	var st VGAState
-	d := r.data
 	if len(d) < 1+1+5+9+25+21+768 {
 		return st, errors.New("short VGA reply (agent older than 0.3?)")
 	}
@@ -149,9 +152,29 @@ func (st VGAState) dacColor(idx int) color.RGBA {
 	return color.RGBA{c6(st.DAC[idx*3]), c6(st.DAC[idx*3+1]), c6(st.DAC[idx*3+2]), 255}
 }
 
+// vgaSource is where a picture is read from: the live VGA through the agent,
+// or a copy taken with the screenshot key (snapshot).
+type vgaSource interface {
+	state() (VGAState, error)
+	read(plane, bank byte, off, n int) ([]byte, error)
+	peek(seg, off uint16, n int) ([]byte, error)
+}
+
+type liveVGA struct{ a *Agent }
+
+func (l liveVGA) state() (VGAState, error) { return l.a.VGAState() }
+func (l liveVGA) read(plane, bank byte, off, n int) ([]byte, error) {
+	return l.a.vgaRead(plane, bank, off, n)
+}
+func (l liveVGA) peek(seg, off uint16, n int) ([]byte, error) { return l.a.Peek(seg, off, n) }
+
 // Screenshot reads a graphics screen and returns it as an image.
 func (a *Agent) Screenshot() (*image.RGBA, string, error) {
-	st, err := a.VGAState()
+	return shotFrom(liveVGA{a})
+}
+
+func shotFrom(src vgaSource) (*image.RGBA, string, error) {
+	st, err := src.state()
 	if err != nil {
 		return nil, "", err
 	}
@@ -163,7 +186,7 @@ func (a *Agent) Screenshot() (*image.RGBA, string, error) {
 	}
 	switch st.Mode {
 	case 4, 5, 6:
-		return a.cgaShot(st)
+		return cgaShot(src, st)
 	}
 	w, h, stride, start := st.geometry()
 	svga := st.Mode > 0x13 && st.GC[5]&0x40 != 0 && st.Seq[4]&0x08 != 0
@@ -197,7 +220,7 @@ func (a *Agent) Screenshot() (*image.RGBA, string, error) {
 			if total > 0x10000 {
 				bank = byte(pos / gran)
 			}
-			b, err := a.vgaRead(0xFF, bank, 0, n)
+			b, err := src.read(0xFF, bank, 0, n)
 			if err != nil {
 				return nil, "", err
 			}
@@ -213,7 +236,7 @@ func (a *Agent) Screenshot() (*image.RGBA, string, error) {
 		return img, fmt.Sprintf("SVGA mode %02Xh, %dx%d, 256 colours", st.Mode, w, h), nil
 	case st.GC[5]&0x40 != 0 && st.Seq[4]&0x08 != 0: // 256 colours, chain 4 (mode 13h)
 		base := start * 4
-		mem, err := a.VGARead(0xFF, base, (h-1)*stride+w)
+		mem, err := src.read(0xFF, 0xFF, base, (h-1)*stride+w)
 		if err != nil {
 			return nil, "", err
 		}
@@ -229,7 +252,7 @@ func (a *Agent) Screenshot() (*image.RGBA, string, error) {
 		var planes [4][]byte
 		n := (h-1)*stride + (w+3)/4
 		for p := 0; p < 4; p++ {
-			if planes[p], err = a.VGARead(byte(p), start, n); err != nil {
+			if planes[p], err = src.read(byte(p), 0xFF, start, n); err != nil {
 				return nil, "", err
 			}
 		}
@@ -245,7 +268,7 @@ func (a *Agent) Screenshot() (*image.RGBA, string, error) {
 		var planes [4][]byte
 		n := (h-1)*stride + (w+7)/8
 		for p := 0; p < 4; p++ {
-			if planes[p], err = a.VGARead(byte(p), start, n); err != nil {
+			if planes[p], err = src.read(byte(p), 0xFF, start, n); err != nil {
 				return nil, "", err
 			}
 		}
@@ -266,14 +289,14 @@ func (a *Agent) Screenshot() (*image.RGBA, string, error) {
 }
 
 // CGA modes: B800h, even lines at 0, odd lines at 2000h, 80 bytes a line
-func (a *Agent) cgaShot(st VGAState) (*image.RGBA, string, error) {
+func cgaShot(src vgaSource, st VGAState) (*image.RGBA, string, error) {
 	mem := make([]byte, 0, 0x4000)
 	for off := 0; off < 0x4000; off += maxPeek {
 		n := maxPeek
 		if off+n > 0x4000 {
 			n = 0x4000 - off
 		}
-		b, err := a.Peek(0xB800, uint16(off), n)
+		b, err := src.peek(0xB800, uint16(off), n)
 		if err != nil {
 			return nil, "", err
 		}
@@ -319,9 +342,32 @@ func screenshotRoot() string {
 }
 
 // takeScreenshot makes the PNG, saves a copy on the PC and returns both.
-func (a *Agent) takeScreenshot(scale int) ([]byte, string, error) {
-	img, what, err := a.Screenshot()
-	if err != nil {
+// saved: the picture taken with PrtSc (EDA /SHOT); a text screen in it comes
+// back as text (no PNG).
+func (a *Agent) takeScreenshot(scale int, saved bool) ([]byte, string, error) {
+	var img *image.RGBA
+	var what, suffix string
+	var err error
+	if saved {
+		snap, err := a.loadSnapshot()
+		if err != nil {
+			return nil, "", err
+		}
+		head := fmt.Sprintf("Picture %d taken with PrtSc at %s (DOS clock)", snap.number, snap.when())
+		if snap.kind == 0 && snap.st.Mode != 4 && snap.st.Mode != 5 && snap.st.Mode != 6 {
+			scr, err := snap.textScreen()
+			if err != nil {
+				return nil, "", err
+			}
+			return nil, head + ", a text screen:\n" + scr.String(), nil
+		}
+		img, what, err = shotFrom(snap)
+		if err != nil {
+			return nil, "", err
+		}
+		what = head + ": " + what
+		suffix = fmt.Sprintf("_prtsc%d", snap.number)
+	} else if img, what, err = a.Screenshot(); err != nil {
 		return nil, "", err
 	}
 	if scale == 0 {
@@ -342,7 +388,7 @@ func (a *Agent) takeScreenshot(scale int) ([]byte, string, error) {
 		name = a.Addr.IP.String()
 	}
 	dir := filepath.Join(screenshotRoot(), name)
-	path := filepath.Join(dir, time.Now().Format("2006-01-02_150405")+".png")
+	path := filepath.Join(dir, time.Now().Format("2006-01-02_150405")+suffix+".png")
 	if err := os.MkdirAll(dir, 0o755); err == nil {
 		if os.WriteFile(path, buf.Bytes(), 0o644) == nil {
 			what += ", saved as " + path
@@ -355,9 +401,12 @@ func init() {
 	tools = append(tools, Tool{
 		Name: "dos_screenshot",
 		Description: "Takes a picture of the DOS machine's graphics screen (VGA: 16 and 256 colour modes, mode X, CGA " +
-			"modes) and returns it as an image; a copy is saved on the PC. For text screens use dos_screen. Reading " +
+			"modes) and returns it as an image; a copy is saved on the PC. For text screens use dos_screen. With saved: the " +
+			"picture the user took with PrtSc. Reading " +
 			"the palette can disturb a palette fade that runs at that moment for a frame.",
 		Params: []Param{agentParam,
+			{Name: "saved", Type: "boolean", Description: "Instead of the screen now, the picture the user took on " +
+				"the DOS machine with PrtSc (needs EDA /SHOT). A text screen comes back as text."},
 			{Name: "scale", Type: "integer", Description: "Enlarge 1-4 times (default: 2 for 320-pixel modes, else 1)."},
 			{Name: "pause_ms", Type: "integer", Description: "Pause between the requests (0-200 ms, default 0); " +
 				"slower but gentler on the DOS machine."}},
@@ -382,7 +431,8 @@ func init() {
 			}
 			a.vgaPause = time.Duration(pause) * time.Millisecond
 			defer func() { a.vgaPause = 0 }()
-			return a.takeScreenshot(scale)
+			saved, _ := args["saved"].(bool)
+			return a.takeScreenshot(scale, saved)
 		},
 	})
 }

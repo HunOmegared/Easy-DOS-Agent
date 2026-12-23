@@ -12,9 +12,10 @@ to people through the command line.
 It costs nothing: the network card already in the machine, a free packet
 driver, and the AI app you already use. No API key and no extra hardware.
 
-> Status: **0.3**. Screen reading (text, and pictures of VGA graphics
-> screens), running commands, typing, files, restart and chatting with the
-> AI from the DOS machine work.
+> Status: **0.4**. Screen reading (text, and pictures of VGA graphics
+> screens), running commands, typing, the mouse, files, restart and chatting
+> with the AI from the DOS machine work; without a network card over a serial
+> cable (SLIP), and machines without EDA through their serial console.
 >
 > **Tested on real hardware:** Amstrad Integra 486 (ECS UP8810 VIO board),
 > Realtek RTL8139 network card with its packet driver, MS-DOS 6.22, on a home
@@ -111,13 +112,27 @@ driver, and the AI app you already use. No API key and no extra hardware.
    Options: `/IP:a.b.c.d`, `/NAME:name` (up to 15 characters), `/PORT:n`
    (UDP, default 6510), `/INT:60` (packet driver interrupt, found
    automatically between 60h and 80h), `/HOST:a.b.c.d` (call-home mode, see
-   below), `/KBD:BIOS` (never use the keyboard controller), `/U` to remove
-   the agent from memory.
+   below), `/KBD:BIOS` (never use the keyboard controller), `/SHOT` or
+   `/SHOT:kb` (the screenshot key, see below), `/U` to remove the agent from
+   memory.
 
    **Updating:** `EDA /U` removes the agent that is in memory, also when it
    is another version (from 0.2 on), then `EDA` loads the new one. An early
    test build from before 0.2 has to be removed once with its own `EDA.COM`.
    If you use KEYB, load `EDA` after it.
+
+### The screenshot key (PrtSc)
+
+Something on the screen worth keeping, gone in a second? Load the agent with
+`EDA /SHOT`: it keeps 640 KB of XMS memory for one picture (`/SHOT:1024` for
+1024x768 in 256 colours, at least 320; HIMEM.SYS is needed), and **PrtSc**
+then copies the screen there at once, with a short beep: registers, palette
+and display memory, in text, CGA, 16 and 256 colour modes, mode X and banked
+SVGA. Ask the AI for the saved picture (`dos_screenshot` with `saved`), or
+`edahost shot saved picture.png`; a text screen comes back as text. The next
+PrtSc replaces it. The program running gets 640 KB less XMS, and PrtSc no
+longer goes to the printer. It works where the BIOS sees the key: some games
+read the keyboard themselves and never pass PrtSc on.
 
 ### Sharing the packet driver
 
@@ -156,6 +171,7 @@ edahost type "dir /w{ENTER}"         type on the DOS keyboard
 edahost typebios "dir{ENTER}"        type through the BIOS buffer only
 edahost run "dir /w"                 run a command at the prompt, print its output
 edahost shot picture.png             save a picture of a graphics screen (VGA)
+edahost shot saved picture.png       the picture taken with PrtSc (EDA /SHOT)
 edahost mouse click 136 192          move the mouse there and click (driver coordinates)
 edahost mouse state                  where the mouse pointer is
 edahost peek 0040:0000 64            hex dump of DOS memory
@@ -277,6 +293,15 @@ in 86Box with `CTTY COM1` (`MODE COM1:9600,N,8,1` first; DOS reads the port
 without a buffer, so type slowly: `char_delay_ms` about 20). Everything that comes is also logged in `%AppData%\EasyDOSAgent\consoles\`.
 
 Without an AI: `edahost term COM3:9600` is a simple terminal (`~.` quits).
+
+**Example: a Centurion minicomputer** (or any machine with a monitor on its
+console). Nothing is installed on the Centurion; connect its console port to
+the PC and tell the AI what it is talking to, e.g. *"open COM3 at the
+console's speed; this is a Centurion with its diagnostic monitor; here is the
+monitor's manual: show me memory at 0100"*. The AI types the monitor's
+commands, reads the answers, and can enter a small program byte by byte and
+run it, as was tried on the Centurion emulator. `term_send_file` types a longer
+listing line by line, waiting for the prompt after each.
 
 The AI sees only what the machine sends on the line: no screen memory, no
 files, unless the machine's own programs show them. On a machine nobody knows

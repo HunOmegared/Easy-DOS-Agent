@@ -42,6 +42,8 @@ type fakeAgent struct {
 	planes  [4][]byte // display memory planes (64 KB each)
 	svga    []byte    // SVGA memory behind GC 9 banks (4 KB units)
 	mouse   *fakeMouse
+	snap    []byte // XMS copy of the screenshot key; nil: off
+	snapN   int    // pictures taken
 }
 
 // fakeMouse: a mouse driver behind the 8042, with its own speed (2 counts per
@@ -249,6 +251,24 @@ func (f *fakeAgent) handle(op byte, a []byte) []byte {
 		return nil
 	case opList, opRead, opWrite, opDelete, opMkdir:
 		return f.fileOp(op, a)
+	case opSnap:
+		if a[0] == 0 {
+			on := byte(0)
+			if f.snap != nil {
+				on = 1
+			}
+			return []byte{on, byte(len(f.snap) / 1024), byte(len(f.snap) / 1024 >> 8), byte(f.snapN), 0}
+		}
+		if f.snap == nil {
+			f.status = 6
+			return nil
+		}
+		off, n := int(binary.LittleEndian.Uint32(a[1:])), int(binary.LittleEndian.Uint16(a[5:]))
+		if off+n > len(f.snap) {
+			f.status = 5
+			return []byte{0xA7}
+		}
+		return append(append([]byte{}, a[1:7]...), f.snap[off:off+n]...)
 	case opVGA:
 		if f.vga == nil {
 			f.status = 1
@@ -1517,5 +1537,113 @@ func TestSlipFraming(t *testing.T) {
 	src, dport, payload, ok := parseUDP(pkt)
 	if !ok || src.String() != "1.2.3.4:1000" || dport != 6510 || string(payload) != "hi" {
 		t.Fatalf("%v %d %q %v", src, dport, payload, ok)
+	}
+}
+
+// snapOf builds the XMS copy the agent makes on PrtSc.
+func snapOf(kb int, mode, kind byte, n int, mem []byte) []byte {
+	b := make([]byte, kb*1024)
+	copy(b, "EDSH")
+	b[4], b[5], b[6] = kind, byte(n), 1
+	binary.LittleEndian.PutUint32(b[8:], 852065) // 13:00:00
+	seg := uint16(0xA000)
+	if kind == 0 {
+		seg = 0xB800
+	}
+	binary.LittleEndian.PutUint16(b[12:], seg)
+	b[16] = mode                              // 40:49
+	binary.LittleEndian.PutUint16(b[17:], 80) // 40:4A columns
+	b[16+0x50-0x49], b[16+0x51-0x49] = 4, 1   // cursor of page 0
+	binary.LittleEndian.PutUint16(b[16+0x63-0x49:], 0x3D4)
+	b[46] = 24
+	copy(b[64:], vgaState(mode))
+	copy(b[1024:], mem)
+	return b
+}
+
+func TestSnapshot(t *testing.T) {
+	f := newFakeAgent(t)
+	s := &Selector{Port: f.addr().Port, ListenPort: -1, Fixed: f.addr().String(), Wait: 300 * time.Millisecond}
+	defer s.Close()
+	old := os.Getenv("XDG_CONFIG_HOME")
+	os.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	defer os.Setenv("XDG_CONFIG_HOME", old)
+	tool := findTool("dos_screenshot")
+	saved := map[string]any{"saved": true}
+	if _, _, err := tool.Image(s, saved); err == nil || !strings.Contains(err.Error(), "/SHOT") {
+		t.Fatalf("off: %v", err)
+	}
+	f.mu.Lock()
+	f.snap = make([]byte, 640*1024)
+	f.mu.Unlock()
+	if _, _, err := tool.Image(s, saved); err == nil || !strings.Contains(err.Error(), "PrtSc") {
+		t.Fatalf("no picture yet: %v", err)
+	}
+	// mode 13h: one window
+	mem := make([]byte, 65536)
+	mem[2*320+5] = 200
+	f.mu.Lock()
+	f.snap, f.snapN = snapOf(640, 0x13, 2, 1, mem), 1
+	f.mu.Unlock()
+	pic, text, err := tool.Image(s, map[string]any{"saved": true, "scale": 1.0})
+	if err != nil || !strings.Contains(text, "Picture 1 taken with PrtSc at 13:0") || !strings.Contains(text, "320x200") {
+		t.Fatalf("13h: %q %v", text, err)
+	}
+	img, _ := png.Decode(bytes.NewReader(pic))
+	if c := color.RGBAModel.Convert(img.At(5, 2)).(color.RGBA); c != dacRGB(200) {
+		t.Fatalf("13h pixel %v", c)
+	}
+	// SVGA 640x480: windows bank by bank
+	mem = make([]byte, 6*65536)
+	mem[400*640+7] = 123
+	f.mu.Lock()
+	f.snap = snapOf(640, 0x5F, 2, 6, mem)
+	f.mu.Unlock()
+	a, _ := s.Get("")
+	snap, err := a.loadSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	im, what, err := shotFrom(snap)
+	if err != nil || im.Bounds().Dx() != 640 || im.RGBAAt(7, 400) != dacRGB(123) {
+		t.Fatalf("SVGA: %q %v", what, err)
+	}
+	// too few windows kept
+	f.mu.Lock()
+	f.snap = snapOf(320, 0x5F, 2, 4, mem)
+	f.mu.Unlock()
+	if _, _, err := tool.Image(s, saved); err == nil || !strings.Contains(err.Error(), "/SHOT:kb") {
+		t.Fatalf("small: %v", err)
+	}
+	// planar 12h
+	mem = make([]byte, 4*65536)
+	mem[1*65536+80+1] = 0x40
+	mem[3*65536+80+1] = 0x40
+	f.mu.Lock()
+	f.snap = snapOf(640, 0x12, 1, 4, mem)
+	f.mu.Unlock()
+	snap, _ = a.loadSnapshot()
+	im, _, err = shotFrom(snap)
+	if err != nil || im.RGBAAt(9, 1) != dacRGB(10) {
+		t.Fatalf("12h: %v", err)
+	}
+	// text: comes back as text
+	mem = make([]byte, 0x8000)
+	for i := range mem {
+		mem[i] = ' '
+		if i%2 == 1 {
+			mem[i] = 7
+		}
+	}
+	for i, c := range "C:\\>DIR" {
+		mem[160+i*2] = byte(c)
+	}
+	f.mu.Lock()
+	f.snap = snapOf(640, 3, 0, 0, mem)
+	f.mu.Unlock()
+	pic, text, err = tool.Image(s, saved)
+	if err != nil || pic != nil || !strings.Contains(text, "a text screen") || !strings.Contains(text, "\nC:\\>DIR\n") ||
+		!strings.Contains(text, "cursor at row 2 column 5") {
+		t.Fatalf("text: %v %q", err, text)
 	}
 }

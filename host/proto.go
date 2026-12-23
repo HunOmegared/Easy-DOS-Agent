@@ -91,6 +91,9 @@ func (h Hello) String() string {
 	if h.Flags&flagKeyb != 0 {
 		s += ", keyboard driver (KEYB) loaded"
 	}
+	if h.Flags&32 != 0 {
+		s += ", screenshot key on (PrtSc, fetch with dos_screenshot saved)"
+	}
 	return s
 }
 

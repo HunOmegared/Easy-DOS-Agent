@@ -19,13 +19,13 @@
 
 MUXID     equ   0E7h            ; INT 2Fh multiplex id
 VER_MAJ   equ   0
-VER_MIN   equ   3
+VER_MIN   equ   4
 PROTO     equ   1               ; protocol version in every packet
 RXMAX     equ   1518
 MAXPEEK   equ   1400            ; largest PEEK in one reply
 MAXKEYS   equ   32              ; largest KEYS request
 DEFPORT   equ   6510            ; UDP port
-STACKSZ   equ   384
+STACKSZ   equ   512             ; also for the XMS driver (screenshot key)
 BEACON_TICKS equ 18
 SQSIZE    equ   128             ; scan code queue, power of two, < 256
 FEEDMAX   equ   24              ; scan codes fed per timer tick at most
@@ -101,6 +101,28 @@ hold_start dw   0               ; BIOS tick when it started waiting
 has_files db    0               ; DOS 3.10 or newer: file operations allowed
 req_ptr   dw    0               ; start of the request payload
 fl_skip   dw    0
+FHIDLE    equ   18              ; ticks before a kept file is closed (1 s)
+fh        dw    0FFFFh          ; file kept open between requests, FFFFh = none
+fh_mode   db    0               ; 8 = read, 9 = write (the operation)
+fh_idle   db    0               ; ticks left until it is closed
+fh_due    db    0               ; 1 = close it as soon as DOS may be called
+fh_path   times MAXPATH db 0
+SHOTHDR   equ   1024            ; screenshot key: header + VGA state, then memory
+shot_kb   dw    0               ; XMS kept for it (KB), 0 = off
+shot_h    dw    0               ; its XMS handle
+shot_cnt  dw    0               ; pictures taken
+shot_req  db    0               ; 1 = PrtSc pressed, take one at the next tick
+shot_beep db    0               ; ticks until the speaker is turned off
+sv_gc     db    0,0,0,0         ; GC index, 4, 5, 9 during the copy
+xms_ent   dd    0               ; XMS driver entry
+old05     dd    0
+xm_err    db    0
+xmove:                          ; XMS move (function 0Bh)
+xm_len    dd    0
+xm_sh     dw    0
+xm_so     dd    0
+xm_dh     dw    0
+xm_do     dd    0
 fl_more   db    0
 old13     dd    0
 old28     dd    0
@@ -456,6 +478,16 @@ forward_rx:
 int08:
         pushf
         call    far [cs:old08]
+        cmp     byte [cs:shot_beep],0           ; the screenshot beep ends
+        je      .nobeep
+        dec     byte [cs:shot_beep]
+        jnz     .nobeep
+        push    ax
+        in      al,61h
+        and     al,0FCh
+        out     61h,al
+        pop     ax
+.nobeep:
         cmp     byte [cs:reboot_due],0
         je      .noboot
         dec     byte [cs:reboot_due]
@@ -475,7 +507,18 @@ int08:
 .nohold:
         push    ax
         xor     ah,ah                           ; AH = 1 if there is work
-        cmp     byte [cs:rx_state],1
+        cmp     word [cs:fh],0FFFFh             ; a kept file: close it after
+        je      .nofh                           ; a second without requests
+        cmp     byte [cs:fh_due],0
+        jne     .fhw
+        dec     byte [cs:fh_idle]
+        jnz     .nofh
+        mov     byte [cs:fh_due],1
+.fhw:   mov     ah,1
+.nofh:  cmp     byte [cs:shot_req],0            ; PrtSc: a picture to take
+        je      .nosr
+        mov     ah,1
+.nosr:  cmp     byte [cs:rx_state],1
         jne     .nofill
         inc     byte [cs:rx_age]                ; driver never finished?
         cmp     byte [cs:rx_age],36
@@ -700,8 +743,15 @@ int2f:
 ; ----------------------------------------------------------------------------
 work:
         cmp     byte [rx_state],2
-        jne     .b
+        jne     .c
         call    process
+.c:     cmp     byte [fh_due],0                 ; a kept file to close
+        je      .b
+        call    dos_safe
+        jc      .b
+        call    dos_enter
+        call    fh_close
+        call    dos_leave
 .b:     cmp     byte [beacon_due],0
         je      .k
         mov     byte [beacon_due],0
@@ -718,7 +768,11 @@ work:
         jnz     .f
 .open:  mov     byte [ov_req],0
         call    overlay
-.f:     jmp     feed_keys
+.f:     cmp     byte [shot_req],0
+        je      .g
+        mov     byte [shot_req],0
+        call    shoot
+.g:     jmp     feed_keys
 
 ; ----------------------------------------------------------------------------
 ;  Overlay chat: a window over the text screen, opened with both Shift keys.
@@ -880,7 +934,8 @@ start_hold:
 ;       (INT 21h AH=49h); AL=1 another program hooked one of the agent's
 ;       interrupts after it; AL=2 a network program still uses the shared
 ;       packet driver; AL=3 busy (chat window open or a request running).
-;  Called from a program (EDA /U), so DOS is not busy; DOS is not called here.
+;  Called from a program (EDA /U), so DOS is not busy; DOS is called only to
+;  close a file the agent still keeps open.
 ; ----------------------------------------------------------------------------
 detach:
         push    ds
@@ -919,8 +974,13 @@ detach:
         call    .mine
         jne     .out
         cmp     word [old67+2],0                ; INT 67h too, if hooked
-        je      .p
+        je      .p0
         mov     bx,67h*4
+        call    .mine
+        jne     .out
+.p0:    cmp     word [shot_kb],0                ; INT 05h with the screenshot key
+        je      .p
+        mov     bx,05h*4
         call    .mine
         jne     .out
 .p:     mov     bl,[pktvec]
@@ -930,7 +990,21 @@ detach:
         call    .mine
         jne     .out
         mov     byte [ready],0                  ; no more frames
-        mov     bx,[h_ip]                       ; give the driver back
+        cmp     word [fh],0FFFFh                ; a file still open: close it
+        je      .nf                             ; (called from EDA /U, so DOS
+        push    ax                              ; may be called here)
+        mov     ah,51h
+        int     21h
+        push    bx
+        mov     bx,cs
+        mov     ah,50h
+        int     21h
+        call    fh_close
+        pop     bx
+        mov     ah,50h
+        int     21h
+        pop     ax
+.nf:    mov     bx,[h_ip]                       ; give the driver back
         mov     ah,3                            ; release_type
         call    pkt_call
         mov     bx,[h_arp]
@@ -956,7 +1030,12 @@ detach:
         mov     si,old67
         mov     di,67h*4
         call    .back
-.p2:
+.p2:    cmp     word [shot_kb],0
+        je      .p3
+        mov     si,old05
+        mov     di,05h*4
+        call    .back
+.p3:
         mov     si,pkt_real
         mov     bl,[pktvec]
         xor     bh,bh
@@ -965,7 +1044,13 @@ detach:
         mov     di,bx
         call    .back
         sti
-        push    cs
+        cmp     word [shot_kb],0                ; give the XMS back
+        je      .p4
+        mov     dx,[shot_h]
+        mov     ah,0Ah
+        call    far [xms_ent]
+        mov     word [shot_kb],0
+.p4:    push    cs
         pop     es                              ; the segment to free
         xor     al,al
 .out:   pop     dx
@@ -1567,6 +1652,8 @@ do_ip:
         je      op_vga
         cmp     al,16
         je      op_mouse
+        cmp     al,17
+        je      op_snap
         cmp     al,7
         jb      .unk
         cmp     al,12
@@ -1607,8 +1694,10 @@ hello_data:                                     ; writes the HELLO data at DI
         cmp     byte [keyb],0
         je      .nk
         or      al,16
-.nk:
-        stosb
+.nk:    cmp     word [shot_kb],0                ;        bit 5 = screenshot key
+        je      .ns
+        or      al,32
+.ns:    stosb
         mov     ax,[rxcount]
         stosw
         mov     ax,[drops]
@@ -1690,15 +1779,21 @@ op_vga:
         cmp     word [req_len],6+1
         jb      bad_args
         cmp     byte [si],1
-        je      .plane
+        je      vga_plane
         cmp     byte [si],0
         jne     bad_args
+        call    vga_state
+        jmp     reply
+
+; vga_state: the VGA 0 reply (833 bytes) at DI
+vga_state:
         push    ds
         mov     ax,40h
         mov     ds,ax
         mov     al,[49h]
         pop     ds
         stosb
+        pushf
         cli
         mov     dx,3CCh                         ; misc output (read port)
         in      al,dx
@@ -1782,8 +1877,8 @@ op_vga:
         jb      .ext
         mov     al,ah
         out     dx,al
-        sti
-        jmp     reply
+        popf
+        ret
 .regs:  in      al,dx                           ; DX index port, CX registers
         mov     ah,al                           ; from 0, index put back
         xor     bx,bx
@@ -1798,7 +1893,8 @@ op_vga:
         mov     al,ah
         out     dx,al
         ret
-.plane: cmp     word [req_len],6+6
+vga_plane:
+        cmp     word [req_len],6+6
         jb      bad_args
         mov     bh,0FFh                         ; bank: none
         cmp     word [req_len],6+7
@@ -1875,6 +1971,309 @@ op_vga:
         pop     ax
         out     dx,al
         sti
+        jmp     reply
+
+; ----------------------------------------------------------------------------
+;  Screenshot key (EDA /SHOT): PrtSc copies the screen into XMS kept for it at
+;  once, so a moment can be caught; the host fetches it later (SNAP).
+;  XMS layout: 0 'EDSH', 4 kind (0 text/CGA: 32 KB from the segment at 12,
+;  1 four planes of 64 KB, 2 windows of 64 KB as the CPU sees A000h, bank by
+;  bank on SVGA), 5 planes/windows, 6 number, 8 BIOS ticks, 12 segment,
+;  16 BIOS data 40:49-66h, 46 40:84-86h, 64 VGA state (as VGA 0),
+;  SHOTHDR: the memory.
+; ----------------------------------------------------------------------------
+int05:  mov     byte [cs:shot_req],1            ; PrtSc (INT 05h from the BIOS)
+        iret
+
+shoot:
+        cmp     word [shot_kb],0
+        jne     .on
+        ret
+.on:    pushf
+        mov     di,txbuf
+        mov     cx,SHOTHDR/2
+        xor     ax,ax
+        rep     stosw
+        mov     di,txbuf+64
+        call    vga_state
+        sti
+        mov     word [txbuf],'ED'
+        mov     word [txbuf+2],'SH'
+        inc     word [shot_cnt]
+        mov     ax,[shot_cnt]
+        mov     [txbuf+6],ax
+        push    ds
+        mov     ax,40h
+        mov     ds,ax
+        mov     si,49h
+        mov     di,txbuf+16
+        mov     cx,30
+        rep     movsb
+        mov     si,84h
+        mov     di,txbuf+46
+        mov     cx,3
+        rep     movsb
+        mov     ax,[6Ch]
+        mov     dx,[6Eh]
+        pop     ds
+        mov     [txbuf+8],ax
+        mov     [txbuf+10],dx
+        mov     al,[txbuf+64]                   ; BIOS mode
+        mov     bx,0B800h
+        cmp     al,4                            ; CGA graphics: B800h
+        jb      .t1
+        cmp     al,6
+        jbe     .k0
+.t1:    test    byte [txbuf+64+13],1            ; GC 6: graphics?
+        jnz     .gfx
+        cmp     al,7
+        jne     .k0
+        mov     bx,0B000h
+.k0:    mov     [txbuf+12],bx                   ; text or CGA: 32 KB
+        call    .hdr
+        mov     word [xm_len],8000h
+        mov     word [xm_len+2],0
+        mov     word [xm_so],0
+        mov     [xm_so+2],bx
+        mov     word [xm_do],SHOTHDR
+        mov     word [xm_do+2],0
+        call    xms_to
+        jmp     .beep
+.gfx:   mov     word [txbuf+12],0A000h
+        mov     word [xm_len],0                 ; 64 KB each
+        mov     word [xm_len+2],1
+        mov     word [xm_so],0
+        mov     word [xm_so+2],0A000h
+        mov     word [xm_do],SHOTHDR
+        mov     dx,3CEh                         ; GC index, 4, 5, 9 as they are
+        in      al,dx
+        mov     [sv_gc],al
+        mov     cl,4
+        mov     bx,sv_gc+1
+.sv:    mov     al,cl
+        out     dx,al
+        inc     dx
+        in      al,dx
+        dec     dx
+        mov     [bx],al
+        inc     bx
+        inc     cl
+        cmp     cl,6
+        jb      .sv
+        mov     al,9
+        out     dx,al
+        inc     dx
+        in      al,dx
+        dec     dx
+        mov     [bx],al
+        test    byte [txbuf+64+6],8             ; sequencer 4: chain 4?
+        jnz     .k2
+        mov     word [txbuf+4],0401h            ; planar: four planes
+        call    .hdr
+        xor     cx,cx
+.pl:    cli
+        mov     al,5                            ; read mode 0, read map = plane
+        out     dx,al
+        inc     dx
+        mov     al,[sv_gc+2]
+        and     al,0F7h
+        out     dx,al
+        dec     dx
+        mov     al,4
+        out     dx,al
+        inc     dx
+        mov     al,cl
+        out     dx,al
+        dec     dx
+        sti
+        mov     [xm_do+2],cx
+        call    xms_to
+        inc     cx
+        cmp     cx,4
+        jb      .pl
+        cli
+        mov     al,4
+        out     dx,al
+        inc     dx
+        mov     al,[sv_gc+1]
+        out     dx,al
+        dec     dx
+        mov     al,5
+        out     dx,al
+        inc     dx
+        mov     al,[sv_gc+2]
+        out     dx,al
+        dec     dx
+        jmp     .gcix
+.k2:    mov     cx,1                            ; chain 4: windows of 64 KB
+        cmp     byte [txbuf+64],13h             ; SVGA 256 colours: bank by bank
+        jbe     .n1
+        test    byte [txbuf+64+12],40h
+        jz      .n1
+        mov     cx,[shot_kb]
+        dec     cx
+        shr     cx,1
+        shr     cx,1
+        shr     cx,1
+        shr     cx,1
+        shr     cx,1
+        shr     cx,1
+        cmp     cx,16
+        jbe     .n0
+        mov     cx,16
+.n0:    or      cx,cx
+        jnz     .n1
+        inc     cx
+.n1:    mov     byte [txbuf+4],2
+        mov     [txbuf+5],cl
+        call    .hdr
+        mov     bl,16                           ; GC 9 counts 4 KB, or 16 KB
+        mov     al,[txbuf+64+832]               ; on Cirrus with GC 0Bh bit 5
+        cmp     al,0FFh
+        je      .g4
+        test    al,20h
+        jz      .g4
+        mov     bl,4
+.g4:    xor     bh,bh                           ; BH = window
+.win:   cmp     byte [txbuf+5],1
+        je      .one
+        cli
+        mov     al,9
+        out     dx,al
+        inc     dx
+        mov     al,bh
+        mul     bl
+        out     dx,al
+        dec     dx
+.one:   sti
+        mov     al,bh
+        xor     ah,ah
+        mov     [xm_do+2],ax
+        push    cx
+        call    xms_to
+        pop     cx
+        inc     bh
+        dec     cx
+        jnz     .win
+        cmp     byte [txbuf+5],1
+        je      .gcix
+        cli
+        mov     al,9
+        out     dx,al
+        inc     dx
+        mov     al,[sv_gc+3]
+        out     dx,al
+        dec     dx
+.gcix:  mov     al,[sv_gc]
+        out     dx,al
+.beep:  cli
+        mov     al,0B6h                         ; a short high beep: done
+        out     43h,al
+        mov     ax,597                          ; 2 kHz
+        out     42h,al
+        mov     al,ah
+        out     42h,al
+        in      al,61h
+        or      al,3
+        out     61h,al
+        mov     byte [shot_beep],3
+        popf
+        ret
+.hdr:   push    word [xm_len]                   ; the first SHOTHDR bytes
+        push    word [xm_len+2]
+        push    word [xm_so]
+        push    word [xm_so+2]
+        push    word [xm_do]
+        push    word [xm_do+2]
+        mov     word [xm_len],SHOTHDR
+        mov     word [xm_len+2],0
+        mov     word [xm_so],txbuf
+        mov     [xm_so+2],cs
+        mov     word [xm_do],0
+        mov     word [xm_do+2],0
+        call    xms_to
+        pop     word [xm_do+2]
+        pop     word [xm_do]
+        pop     word [xm_so+2]
+        pop     word [xm_so]
+        pop     word [xm_len+2]
+        pop     word [xm_len]
+        ret
+
+; xms_to: XMS move from conventional memory (xm_so) into ours (xm_do)
+xms_to: mov     word [xm_sh],0
+        mov     ax,[shot_h]
+        mov     [xm_dh],ax
+xms_move:
+        push    bx
+        push    cx
+        push    dx
+        push    si
+        mov     si,xmove
+        mov     ah,0Bh
+        call    far [xms_ent]
+        mov     [xm_err],bl
+        pop     si
+        pop     dx
+        pop     cx
+        pop     bx
+        ret
+
+; SNAP 0 -> flags (bit 0: on) kb(2) number(2)
+; SNAP 1 offset(4) len(2) -> offset(4) len(2) data, from the XMS copy
+op_snap:
+        cmp     word [req_len],6+1
+        jb      .bad
+        mov     al,[si]
+        or      al,al
+        jnz     .rd
+        cmp     word [shot_kb],0
+        je      .i
+        inc     ax
+.i:     stosb
+        mov     ax,[shot_kb]
+        stosw
+        mov     ax,[shot_cnt]
+        stosw
+        jmp     reply
+.bad:   jmp     bad_args
+.rd:    cmp     al,1
+        jne     .bad
+        cmp     word [req_len],6+7
+        jb      .bad
+        cmp     word [shot_kb],0
+        jne     .on
+        mov     byte [txbuf+48],6               ; status 6: not available
+        jmp     reply
+.on:    mov     cx,[si+5]
+        cmp     cx,MAXPEEK
+        ja      .bad
+        mov     ax,[si+1]
+        stosw
+        mov     [xm_so],ax
+        mov     ax,[si+3]
+        stosw
+        mov     [xm_so+2],ax
+        mov     ax,cx
+        stosw
+        inc     ax                              ; XMS moves even lengths
+        and     al,0FEh
+        mov     [xm_len],ax
+        mov     word [xm_len+2],0
+        mov     ax,[shot_h]
+        mov     [xm_sh],ax
+        mov     word [xm_dh],0
+        mov     [xm_do],di
+        mov     [xm_do+2],cs
+        call    xms_move
+        or      ax,ax
+        jz      .err
+        add     di,cx
+        jmp     reply
+.err:   mov     byte [txbuf+48],5
+        mov     di,txbuf+49
+        mov     al,[xm_err]
+        stosb
         jmp     reply
 
 ; KEYS n, n x (ascii | scan<<8): put keystrokes into the BIOS buffer
@@ -1977,7 +2376,12 @@ op_file:
         push    ax
         call    dos_enter
         pop     ax
-        cmp     al,7
+        cmp     al,8                            ; anything but reading or
+        je      .l                              ; writing: close a kept file
+        cmp     al,9                            ; first, so DOS has its size
+        je      .l
+        call    fh_close
+.l:     cmp     al,7
         jne     .r
         call    f_list
         jmp     short .done
@@ -2202,12 +2606,17 @@ f_read:
         call    path_at
         pop     si
         jc      file_bad
+        mov     al,8
+        call    fh_get                          ; still open from the last read?
+        jnc     .op
         mov     ax,3D00h                        ; open for reading
         int     21h
-        jnc     .op
+        jnc     .new
         jmp     dos_error
-.op:    mov     bx,ax
-        mov     ax,4202h                        ; size: seek to the end
+.new:   mov     bx,ax
+        mov     al,8
+        call    fh_keep
+.op:    mov     ax,4202h                        ; size: seek to the end
         xor     cx,cx
         xor     dx,dx
         int     21h
@@ -2231,13 +2640,8 @@ f_read:
         mov     [di+8],ax
         add     di,10
         add     di,ax
-        mov     ah,3Eh
-        int     21h
         ret
-.err:   push    ax
-        mov     ah,3Eh
-        int     21h
-        pop     ax
+.err:   call    fh_drop
         jmp     dos_error
 
 ; WRITE offset(4) flags(1) len(2) data path -> written(2)
@@ -2256,18 +2660,24 @@ f_write:
         jc      .bad
         test    byte [si+4],1
         jz      .open
+        call    fh_close
         mov     ah,3Ch                          ; create (or truncate)
         xor     cx,cx
         int     21h
         jmp     short .opened
 .bad:   jmp     file_bad
-.open:  mov     ax,3D01h                        ; open for writing
+.open:  mov     al,9
+        call    fh_get                          ; still open from the last write?
+        jnc     .op
+        mov     ax,3D01h                        ; open for writing
         int     21h
 .opened:
-        jnc     .op
+        jnc     .new
         jmp     dos_error
-.op:    mov     bx,ax
-        mov     dx,[si]
+.new:   mov     bx,ax
+        mov     al,9
+        call    fh_keep
+.op:    mov     dx,[si]
         mov     cx,[si+2]
         mov     ax,4200h
         int     21h
@@ -2278,16 +2688,94 @@ f_write:
         int     21h
         jc      .err
         stosw                                   ; bytes written
+        ret
+.err:   call    fh_drop
+        jmp     dos_error
+
+; The file of a read or write stays open for the next request on it, and
+; is closed a second after the last one, or before any other file request.
+; Opening and closing for every piece wrote the directory each time: slow
+; on a floppy or an old disk, and the program on the screen had to wait.
+
+; fh_close: close the kept file (DOS may be called, our PSP is set)
+fh_close:
+        cmp     word [fh],0FFFFh
+        je      .r
+        push    ax
+        push    bx
+        mov     bx,0FFFFh
+        xchg    bx,[fh]
+        mov     byte [fh_due],0
         mov     ah,3Eh
         int     21h
-        jnc     .ok
-        jmp     dos_error
-.ok:    ret
-.err:   push    ax
-        mov     ah,3Eh
+        pop     bx
+        pop     ax
+.r:     ret
+
+; fh_get: AL = 8 read / 9 write, DX = path. CF=0 and BX = the kept handle
+; if it is this file for the same use; otherwise the kept file is closed.
+fh_get:
+        cmp     word [fh],0FFFFh
+        je      .no
+        cmp     al,[fh_mode]
+        jne     .cl
+        push    si
+        push    di
+        mov     si,dx
+        mov     di,fh_path
+.c:     mov     ah,[si]
+        cmp     ah,[di]
+        jne     .ne
+        inc     si
+        inc     di
+        or      ah,ah
+        jnz     .c
+        pop     di
+        pop     si
+        mov     bx,[fh]
+        mov     byte [fh_idle],FHIDLE
+        mov     byte [fh_due],0
+        clc
+        ret
+.ne:    pop     di
+        pop     si
+.cl:    call    fh_close
+.no:    stc
+        ret
+
+; fh_keep: BX = handle just opened, DX = path, AL = 8 / 9
+fh_keep:
+        push    si
+        push    di
+        push    cx
+        mov     [fh_mode],al
+        mov     si,dx
+        mov     di,fh_path
+        mov     cx,MAXPATH
+.l:     lodsb
+        mov     [di],al
+        inc     di
+        or      al,al
+        loopnz  .l
+        mov     byte [fh_idle],FHIDLE
+        mov     byte [fh_due],0
+        mov     [fh],bx
+        pop     cx
+        pop     di
+        pop     si
+        ret
+
+; fh_drop: BX = a handle after an error: close it, forget it if kept
+fh_drop:
+        push    ax
+        cmp     bx,[fh]
+        jne     .c
+        mov     word [fh],0FFFFh
+        mov     byte [fh_due],0
+.c:     mov     ah,3Eh
         int     21h
         pop     ax
-        jmp     dos_error
+        ret
 
 ; REBOOT: flush the disk buffers (DOS and SMARTDRV), answer, and restart on
 ; the second timer tick from now, so the reply is on its way first.
@@ -3061,6 +3549,39 @@ init:
         mov     ax,2567h
         int     21h
 .no67:
+        cmp     word [shot_want],0              ; /SHOT: XMS for the screenshot key
+        je      .noshot
+        mov     byte [shot_msg],2
+        mov     ax,4300h
+        int     2Fh
+        cmp     al,80h
+        jne     .noshot
+        mov     ax,4310h
+        int     2Fh
+        mov     [xms_ent],bx
+        mov     [xms_ent+2],es
+        push    cs
+        pop     es
+        mov     byte [shot_msg],3
+        mov     dx,[shot_want]
+        mov     ah,9
+        call    far [xms_ent]
+        or      ax,ax
+        jz      .noshot
+        mov     [shot_h],dx
+        mov     ax,[shot_want]
+        mov     [shot_kb],ax
+        mov     byte [shot_msg],1
+        mov     ax,3505h
+        int     21h
+        mov     [old05],bx
+        mov     [old05+2],es
+        push    cs
+        pop     es
+        mov     dx,int05
+        mov     ax,2505h
+        int     21h
+.noshot:
 
         mov     es,[2Ch]                        ; free the environment
         mov     ah,49h
@@ -3068,7 +3589,23 @@ init:
         mov     word [2Ch],0
 
         call    print_status
-        mov     byte [ready],1
+        mov     dx,msg_shot1
+        cmp     byte [shot_msg],1
+        je      .sm1
+        mov     dx,msg_shot2
+        cmp     byte [shot_msg],2
+        je      .sm
+        mov     dx,msg_shot3
+        cmp     byte [shot_msg],3
+        jne     .smx
+.sm:    call    print
+        jmp     short .smx
+.sm1:   call    print
+        mov     ax,[shot_kb]
+        call    print_dec16
+        mov     dx,msg_shot1b
+        call    print
+.smx:   mov     byte [ready],1
         mov     dx,RESPARAS
         mov     ax,3100h
         int     21h
@@ -3258,6 +3795,9 @@ parse_cmdline:                                  ; CF=1 on a bad option
         mov     di,k_nosti
         call    match
         jnc     .nosti
+        mov     di,k_shot
+        call    match
+        jnc     .shot
         lodsb
         cmp     al,'U'
         je      .u
@@ -3291,6 +3831,18 @@ parse_cmdline:                                  ; CF=1 on a bad option
         mov     byte [kbd_bios],1
         jmp     .loop
 .nosti: mov     byte [nosti],1
+        jmp     .loop
+.shot:  mov     word [shot_want],640            ; /SHOT or /SHOT:kb
+        cmp     byte [si],':'
+        jne     .loop
+        inc     si
+        call    parse_dec
+        jc      .bad
+        cmp     ax,320
+        jb      .bad
+        cmp     ax,16384
+        ja      .bad
+        mov     [shot_want],ax
         jmp     .loop
 .host:  mov     di,host_ip
         call    parse_ip
@@ -3726,6 +4278,7 @@ print_ip:                                       ; SI = 4 bytes
 ; --- transient data ---------------------------------------------------------
 opt_u     db    0
 opt_help  db    0
+shot_msg  db    0                     ; 1 on, 2 no XMS, 3 not enough XMS
 ip_set    db    0
 name_set  db    0
 port_set  db    0
@@ -3741,6 +4294,8 @@ k_int     db    'INT:',0
 k_host    db    'HOST:',0
 k_kbdbios db    'KBD:BIOS',0
 k_nosti   db    'NOSTI',0
+k_shot    db    'SHOT',0
+shot_want dw    0
 kbd_bios  db    0
 k_env     db    'MTCPCFG='
 k_env2    db    'MTCP_CFG='
@@ -3748,13 +4303,16 @@ k_ipaddr  db    'IPADDR',0
 k_hostname db   'HOSTNAME',0
 k_packetint db  'PACKETINT',0
 
-msg_banner  db  'Easy DOS Agent 0.3  (C) 2026 Daniel Szentmiklosi, GPLv3',13,10,'$'
-msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/HOST:a.b.c.d] [/KBD:BIOS] [/U]',13,10
+msg_banner  db  'Easy DOS Agent 0.4  (C) 2026 Daniel Szentmiklosi, GPLv3',13,10,'$'
+msg_usage   db  'Usage: EDA [/IP:a.b.c.d] [/NAME:name] [/PORT:n] [/INT:60] [/HOST:a.b.c.d] [/KBD:BIOS]',13,10
+            db  '       [/SHOT[:kb]] [/U]',13,10
             db  '  Without /IP the address, name and packet driver INT are read',13,10
             db  '  from the mTCP configuration file (MTCPCFG), e.g. after DHCP.',13,10
             db  '  /HOST:a.b.c.d calls home to that PC (behind NAT). With 86Box SLiRP (10.0.2.x)',13,10
             db  '  this is automatic: the PC is 10.0.2.2.',13,10
             db  '  /KBD:BIOS types only through the BIOS buffer (no keyboard controller).',13,10
+            db  '  /SHOT: PrtSc copies the screen into XMS (640 KB, or kb), for the host',13,10
+            db  '  to fetch later (dos_screenshot with saved).',13,10
             db  '  /U removes the agent from memory.',13,10,'$'
 msg_already db  'The agent is already installed. Use EDA /U to remove it.',13,10,'$'
 msg_notinst db  'The agent is not installed.',13,10,'$'
@@ -3778,6 +4336,10 @@ msg_host    db  'Calling home to $'
 msg_hostself db 'The /HOST: address is this machine',27h,'s own address. Give the PC',27h,'s address',13,10
             db  '(with 86Box SLiRP it is 10.0.2.2, and EDA uses it without /HOST:).',13,10,'$'
 msg_crlf    db  13,10,'$'
+msg_shot1   db  'Screenshot key: PrtSc, $'
+msg_shot1b  db  ' KB of XMS kept for it.',13,10,'$'
+msg_shot2   db  '/SHOT: no XMS memory (HIMEM.SYS needed), screenshot key off.',13,10,'$'
+msg_shot3   db  '/SHOT: not enough free XMS memory, screenshot key off.',13,10,'$'
 
 cfgpath   times 80 db 0
 CFGMAX    equ   32000                 ; mTCP files with many comments; DHCP writes at the end

@@ -58,6 +58,8 @@ class Machine:
         self.freed = []
         self.resident = None
         self.installed_seg = None
+        self.xms = None                     # fake XMS driver: {handle: bytearray}
+        self.spk = []                       # speaker / PIT channel 2 writes
         self.pic_isr = 0
         self.imr = [0xB8, 0xF3]       # PIC masks (master, slave)
         self.clobber32 = False
@@ -257,6 +259,46 @@ class Machine:
             return self.find_next()
         raise RuntimeError("fileop %02X" % ah)
 
+    def xms_call(self, ah):
+        if ah == 0x09:
+            kb = self.r(UC_X86_REG_DX)
+            if kb > self.xms_free:
+                self.w(UC_X86_REG_AX, 0)
+                self.w(UC_X86_REG_BX, 0xA0)
+                return
+            h = max(self.xms, default=0) + 1
+            self.xms[h] = bytearray(kb * 1024)
+            self.xms_free -= kb
+            self.w(UC_X86_REG_AX, 1)
+            self.w(UC_X86_REG_DX, h)
+        elif ah == 0x0A:
+            h = self.r(UC_X86_REG_DX)
+            ok = self.xms.pop(h, None) is not None
+            self.w(UC_X86_REG_AX, 1 if ok else 0)
+        elif ah == 0x0B:
+            ds, si = self.r(UC_X86_REG_DS), self.r(UC_X86_REG_SI)
+            n, sh, so, dh, do = struct.unpack("<IHIHI", self.mem(ds, si, 16))
+            self.xms_moves.append((n, sh, so, dh, do, self.r(UC_X86_REG_EFLAGS) & 0x200))
+            def where(h, o):
+                if h == 0:
+                    return None, lin(o >> 16, o & 0xFFFF)
+                return self.xms.get(h), o
+            sb, sa = where(sh, so)
+            db, da = where(dh, do)
+            if n & 1 or (sh and sb is None) or (dh and db is None) \
+                    or (sb is not None and sa + n > len(sb)) or (db is not None and da + n > len(db)):
+                self.w(UC_X86_REG_AX, 0)
+                self.w(UC_X86_REG_BX, 0xA7)
+                return
+            data = bytes(sb[sa:sa + n]) if sb is not None else bytes(self.mu.mem_read(sa, n))
+            if db is not None:
+                db[da:da + n] = data
+            else:
+                self.mu.mem_write(da, data)
+            self.w(UC_X86_REG_AX, 1)
+        else:
+            raise RuntimeError("XMS %02Xh" % ah)
+
     def set_cf(self, on):
         fl = self.r(UC_X86_REG_EFLAGS)
         self.w(UC_X86_REG_EFLAGS, (fl | 1) if on else (fl & ~1))
@@ -293,6 +335,8 @@ class Machine:
             return
         if self.vga is not None and port in FakeVGA.PORTS:
             self.vga.outp(port, value & 0xFF)
+        elif port in (0x42, 0x43, 0x61):
+            self.spk.append((port, value & 0xFF))
         elif port in (0x3B4, 0x3B5, 0x3D4, 0x3D5):
             self.kbc_other.append((port, value))    # video (CRTC) writes, also recorded
         elif port == 0x64:
@@ -346,6 +390,13 @@ class Machine:
                     self.w(UC_X86_REG_AX, (ax & 0xFF00) | 0xFF)
                     self.w(UC_X86_REG_BX, 0x4144)
                     self.w(UC_X86_REG_ES, self.installed_seg)
+            if ax == 0x4300 and self.xms is not None:
+                self.w(UC_X86_REG_AX, 0x4380)
+            if ax == 0x4310 and self.xms is not None:
+                self.w(UC_X86_REG_ES, 0xF000)
+                self.w(UC_X86_REG_BX, 0x0300)
+        elif intno == 0xF2:
+            self.xms_call(ah)
         elif intno == 0x33 and ax == 3 and self.mouse is not None:
             x, y, b = self.mouse
             self.w(UC_X86_REG_BX, b)
@@ -593,7 +644,7 @@ def main():
     out = m.out.decode("latin-1")
     print(out)
     check("install: stays resident (AH=31h)", m.resident is not None and code == 0)
-    check("install: resident size below 16 KB", m.resident is not None and m.resident * 16 < 16384)
+    check("install: resident size below 18 KB", m.resident is not None and m.resident * 16 < 18432)
     check("install: IP, port, name, INT from MTCP.CFG in the message",
           "192.168.1.50 UDP port 6510, name RETRO486, packet driver INT 60h" in out)
     check("install: INT 08h, 13h, 28h, 2Fh and the packet driver INT hooked",
@@ -632,7 +683,7 @@ def main():
     ok = rep is not None and rep[0] == 0x81 and rep[1] == 7 and rep[2] == 0
     if ok:
         d = rep[3]
-        ok = d[0] == 1 and d[1] == 0 and d[2] == 3 and d[3] == 6 and d[4] == 22 and d[12:13] == b"\x08" \
+        ok = d[0] == 1 and d[1] == 0 and d[2] == 4 and d[3] == 6 and d[4] == 22 and d[12:13] == b"\x08" \
             and d[13:21] == b"RETRO486"
     check("HELLO: reply with version, DOS 6.22 and name", ok)
 
@@ -814,6 +865,45 @@ def main():
     check("DELETE C:\\NEW.TXT", rep is not None and rep[2] == 0 and "C:\\NEW.TXT" not in m.files)
     rep = fcall(10, b"C:\\NEW.TXT\0", 61)
     check("DELETE again: DOS error 2", rep is not None and rep[2] == 5 and rep[3] == b"\x02")
+
+    # a file being read or written stays open between pieces, closed a second later
+    def opens():
+        return sum(1 for c in m.dos_calls if c in (0x3C, 0x3D))
+    o0 = opens()
+    fcall(9, struct.pack("<IBH", 0, 1, 4) + b"aaaa" + b"C:\\BIG.BIN\0", 150)
+    fcall(9, struct.pack("<IBH", 4, 0, 4) + b"bbbb" + b"C:\\BIG.BIN\0", 151)
+    rep = fcall(9, struct.pack("<IBH", 8, 0, 4) + b"cccc" + b"C:\\BIG.BIN\0", 152)
+    check("WRITE in 3 pieces: opened once, kept open",
+          rep is not None and rep[2] == 0 and opens() == o0 + 1 and len(m.handles_fs) == 1
+          and m.files["C:\\BIG.BIN"] == b"aaaabbbbcccc")
+    for _ in range(17):
+        m.tick()
+    still = len(m.handles_fs) == 1
+    m.tick()
+    check("kept file closed after 18 quiet ticks (not after 17)", still and len(m.handles_fs) == 0)
+    fcall(9, struct.pack("<IBH", 12, 0, 2) + b"dd" + b"C:\\BIG.BIN\0", 153)
+    rep = fcall(8, struct.pack("<IH", 0, 100) + b"C:\\BIG.BIN\0", 154)
+    check("READ after WRITE: the write handle closed first, one open handle",
+          rep is not None and rep[3][10:] == b"aaaabbbbccccdd" and len(m.handles_fs) == 1)
+    o1 = opens()
+    rep = fcall(8, struct.pack("<IH", 2, 3) + b"C:\\BIG.BIN\0", 155)
+    check("READ again: the same handle, no new open",
+          rep is not None and rep[3][10:] == b"aab" and opens() == o1)
+    rep = fcall(8, struct.pack("<IH", 0, 5) + b"C:\\CONFIG.SYS\0", 156)
+    check("READ another file: the first closed", rep is not None and len(m.handles_fs) == 1
+          and list(m.handles_fs.values())[0][0] == "C:\\CONFIG.SYS")
+    fcall(7, struct.pack("<HB", 0, 0) + b"C:\\*.*\0", 157)
+    check("LIST closes a kept file first", len(m.handles_fs) == 0)
+    fcall(9, struct.pack("<IBH", 0, 1, 1) + b"x" + b"C:\\BIG.BIN\0", 158)
+    m.indos(1)
+    for _ in range(25):
+        m.tick()
+    busy_open = len(m.handles_fs) == 1
+    m.indos(0)
+    m.tick()
+    check("closing waits while DOS is busy, then closes", busy_open and len(m.handles_fs) == 0)
+    check("PSP and DTA of the program still restored", m.psp == 0x5000 and m.dta == (0x5000, 0x80))
+    m.files.pop("C:\\BIG.BIN", None)
 
     # many files: 60 per reply, then continue with skip
     for i in range(75):
@@ -1065,9 +1155,14 @@ def main():
     m.installed_seg = PROG_SEG
     code = m.run_com(0x2000, b"")
     check("second copy refuses to install", code == 1 and "already installed" in m.out.decode("latin-1"))
+    m.sent.clear()
+    m.deliver(udp_frame(req(9, 300, struct.pack("<IBH", 0, 1, 2) + b"zz" + b"C:\\KEEP.TXT\0")), h_ip)
+    m.tick()
+    kept = len(m.handles_fs) == 1
     m.freed.clear()
     code = m.run_com(0x2000, b" /u")
     check("/U: exits with 0", code == 0 and "removed" in m.out.decode("latin-1"))
+    check("/U: a file the agent kept open is closed", kept and len(m.handles_fs) == 0)
     def ivt(v):
         off, seg = struct.unpack("<HH", m.mem(0, v * 4, 4))
         return (seg, off)
@@ -1205,6 +1300,7 @@ def main():
     test_vga()
     test_extender_hold()
     test_mouse()
+    test_shot()
 
     print("\n%d failure(s)" % failures)
     return failures
@@ -1322,6 +1418,119 @@ def test_vga():
           d[4:] == v.svga[0x10000 + 0x100:0x10000 + 0x100 + 1200] and v.gc[9] == 3)
     r = call(b"\x02", 902)
     check("VGA unknown sub-operation: bad arguments", r is not None and r[2] == 2)
+
+
+def test_shot():
+    """EDA /SHOT: PrtSc copies the screen into XMS; SNAP reads it back."""
+    cfg = b"PACKETINT 0x60\r\nipaddr 192.168.1.50\r\nHOSTNAME x\r\n"
+    m = Machine(cfg)
+    m.run_com(PROG_SEG, b" /SHOT")
+    check("/SHOT without XMS: says so, INT 05h left alone",
+          "no XMS memory" in m.out.decode("latin-1") and m.vectors[5][0] != PROG_SEG)
+    hip = [k for k, h in m.handles.items() if h[0] == b"\x08\x00"][0]
+    m.sent.clear()
+    m.deliver(udp_frame(req(17, 1, b"\x00")), hip)
+    m.tick()
+    r = parse_reply(m.sent[0]) if m.sent else None
+    check("SNAP 0 when off: flag 0", r is not None and r[2] == 0 and r[3][0] == 0)
+    m.sent.clear()
+    m.deliver(udp_frame(req(17, 2, b"\x01" + struct.pack("<IH", 0, 64))), hip)
+    m.tick()
+    r = parse_reply(m.sent[0]) if m.sent else None
+    check("SNAP 1 when off: status 6", r is not None and r[2] == 6)
+
+    m = Machine(cfg)
+    m.xms, m.xms_free, m.xms_moves = {}, 3072, []
+    m.mu.mem_write(lin(0xF000, 0x0300), b"\xCD\xF2\xCB")     # XMS entry: INT F2h, RETF
+    m.run_com(PROG_SEG, b" /SHOT:400")
+    out = m.out.decode("latin-1")
+    check("/SHOT:400: 400 KB of XMS, PrtSc (INT 05h) hooked",
+          "PrtSc, 400 KB" in out and [len(b) for b in m.xms.values()] == [400 * 1024]
+          and m.vectors[5][0] == PROG_SEG)
+    buf = list(m.xms.values())[0]
+    hip = [k for k, h in m.handles.items() if h[0] == b"\x08\x00"][0]
+
+    def call(args, seq):
+        m.sent.clear()
+        m.deliver(udp_frame(req(17, seq, args)), hip)
+        m.tick()
+        return parse_reply(m.sent[0]) if m.sent else None
+
+    r = None
+    m.sent.clear()
+    m.deliver(udp_frame(req(1, 3)), hip)
+    m.tick()
+    r = parse_reply(m.sent[0]) if m.sent else None
+    check("HELLO: screenshot key flag (bit 5)", r is not None and r[3][5] & 32)
+
+    def prtsc():
+        seg, off = m.vectors[5]
+        m.call_far(seg, off, {}, interrupt=True)
+        m.spk.clear()
+        m.tick()
+
+    v = m.vga = FakeVGA(m.mu)
+    # text mode 3
+    m.mu.mem_write(0x449, b"\x03")
+    v.gc[6] = 0x0E
+    text = bytes((0x41 + i % 26) if i % 2 == 0 else 0x1F for i in range(0x8000))
+    m.mu.mem_write(lin(0xB800, 0), text)
+    prtsc()
+    hdr = bytes(buf[:64])
+    check("PrtSc in text mode: header EDSH, kind 0, segment B800h, number 1",
+          hdr[:4] == b"EDSH" and hdr[4] == 0 and hdr[12:14] == b"\x00\xB8" and hdr[6:8] == b"\x01\x00")
+    check("... the BIOS data (mode 3) and the VGA state are in it",
+          buf[16] == 3 and buf[64] == 3 and bytes(buf[64 + 62:64 + 830]) == v.dac)
+    check("... 32 KB of text memory", bytes(buf[1024:1024 + 0x8000]) == text)
+    check("... a beep on the speaker", (0x61, 3) in [(p, x & 3) for p, x in m.spk])
+    for _ in range(3):
+        m.tick()
+    check("... and it stops after 3 ticks", m.spk and m.spk[-1][0] == 0x61 and m.spk[-1][1] & 3 == 0)
+    # planar 16 colours, the program left read map 2 and read mode 1
+    m.mu.mem_write(0x449, b"\x12")
+    v.gc[6], v.gc[4], v.gc[5], v.gi = 5, 2, 0x0A, 7
+    v.show()
+    prtsc()
+    check("PrtSc in mode 12h: kind 1, four planes", buf[4] == 1 and buf[5] == 4 and all(
+        bytes(buf[1024 + p * 65536:1024 + (p + 1) * 65536]) == v.planes[p] for p in range(4)))
+    check("... read map, read mode and GC index put back", (v.gc[4], v.gc[5], v.gi) == (2, 0x0A, 7))
+    check("... XMS moved with interrupts on", m.xms_moves and all(x[5] for x in m.xms_moves))
+    # SVGA 256 colours, chain 4, banks
+    m.mu.mem_write(0x449, b"\x5F")
+    v.seq[4], v.gc[5], v.gc[9], v.gc[11] = 0x0E, 0x40, 3, 0
+    v.svga = bytes((i * 13 + i // 4096) & 0xFF for i in range(320 * 1024))
+    v.show()
+    prtsc()
+    n = buf[5]
+    check("PrtSc in SVGA mode 5Fh: kind 2, 6 windows of 64 KB (400 KB kept)", buf[4] == 2 and n == 6)
+    check("... bank by bank as the CPU sees them",
+          bytes(buf[1024:1024 + 320 * 1024]) == v.svga)
+    check("... the program's bank (GC 9 = 3) put back", v.gc[9] == 3)
+    # mode 13h: one window
+    m.mu.mem_write(0x449, b"\x13")
+    v.svga = None
+    v.gc[9] = 0
+    m.mu.mem_write(0xA0000, bytes((i * 3) & 0xFF for i in range(65536)))
+    prtsc()
+    check("PrtSc in mode 13h: one window", buf[4] == 2 and buf[5] == 1
+          and bytes(buf[1024:1024 + 65536]) == bytes((i * 3) & 0xFF for i in range(65536)))
+
+    r = call(b"\x00", 10)
+    check("SNAP 0: on, 400 KB, 4 pictures", r is not None and r[3][:5] == b"\x01" + struct.pack("<HH", 400, 4))
+    r = call(b"\x01" + struct.pack("<IH", 0, 64), 11)
+    check("SNAP 1: the header", r is not None and r[2] == 0 and r[3][6:] == bytes(buf[:64])
+          and r[3][:6] == struct.pack("<IH", 0, 64))
+    r = call(b"\x01" + struct.pack("<IH", 1025, 1399), 12)
+    check("SNAP 1: odd offset and length", r is not None and r[3][6:] == bytes(buf[1025:1025 + 1399]))
+    r = call(b"\x01" + struct.pack("<IH", 400 * 1024 - 10, 100), 13)
+    check("SNAP 1 past the end: status 5 with the XMS error", r is not None and r[2] == 5 and r[3] == b"\xA7")
+    r = call(b"\x01" + struct.pack("<IH", 0, 1401), 14)
+    check("SNAP 1 longer than a reply: bad arguments", r is not None and r[2] == 2)
+
+    m.installed_seg = PROG_SEG
+    code = m.run_com(0x2000, b" /u")
+    check("/U: INT 05h put back, XMS given back",
+          code == 0 and struct.unpack("<HH", m.mem(0, 5 * 4, 4))[1] != PROG_SEG and m.xms == {})
 
 
 def test_extender_hold():

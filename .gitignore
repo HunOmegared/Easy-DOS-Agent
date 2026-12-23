@@ -5,3 +5,4 @@ host/edahost
 host/edahost.exe
 __pycache__/
 *.zip
+host/easydosagent-host

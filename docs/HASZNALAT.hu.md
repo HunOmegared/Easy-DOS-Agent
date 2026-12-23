@@ -10,7 +10,7 @@ Nem kell hozzá API-kulcs és semmilyen extra hardver: elég a gépben lévő
 hálózati kártya, egy ingyenes packet driver, és az AI-program, amit amúgy is
 használsz (például a Claude Desktop).
 
-Ez az útmutató a 0.3-as verzióhoz készült.
+Ez az útmutató a 0.4-es verzióhoz készült.
 
 ## Hogyan működik?
 
@@ -201,6 +201,7 @@ edahost info                         az EDA és a DOS verziója
 edahost screen                       a képernyő szövege
 edahost run "dir /w"                 parancs futtatása, a kimenetét kiírja
 edahost shot kep.png                 kép a grafikus képernyőről (VGA)
+edahost shot saved kep.png           a PrtSc-vel elmentett kép (EDA /SHOT)
 edahost type "dir /w{ENTER}"         gépelés a DOS-os billentyűzeten
 edahost mouse click 136 192          egér oda, és kattintás
 edahost mouse state                  hol van az egérmutató
@@ -230,7 +231,20 @@ EDA /PORT:6510         UDP-port
 EDA /INT:60            a packet driver megszakítása (magától is megtalálja)
 EDA /HOST:192.168.0.10 "hazatelefonálás" NAT mögül (lásd lent)
 EDA /KBD:BIOS          gépelés csak a BIOS pufferén át
+EDA /SHOT              képmentő billentyű (PrtSc), 640 KB XMS-sel
+EDA /SHOT:1024         ugyanez több memóriával (1024x768, 256 szín)
 ```
+
+**Képmentő billentyű (PrtSc):** ha valami csak egy pillanatra látszik (egy
+játékban, egy hibaüzenetben), `EDA /SHOT`-tal betöltve a **PrtSc** azonnal
+elmenti a képernyőt az XMS-memóriába, és egy rövid sípolással jelez.
+Kell hozzá a HIMEM.SYS; az EDA 640 KB XMS-t foglal le magának (ennyivel
+kevesebb jut a játéknak), 1024x768-as 256 színű képhez `/SHOT:1024` kell.
+Utána kérd meg az AI-t, hogy mutassa a „PrtSc-vel mentett képet”, vagy:
+`edahost shot saved kep.png`. Szöveges képernyő szövegként jön vissza. A
+következő PrtSc felülírja. A PrtSc ilyenkor nem nyomtat, és azokban a
+játékokban nem működik, amelyek a billentyűzetet maguk kezelik, és nem
+adják tovább a BIOS-nak.
 
 **Frissítés:** `EDA /U`, utána `EDA` az új fájllal. A 0.2-től ez bármelyik
 verzióval működik. Egy 0.2 előtti tesztváltozatot egyszer még a saját
@@ -282,6 +296,16 @@ olvassa a portot, ezért lassabb gépelés kell, kb. 20 ms karakterenként). Min
 is kerül: `%AppData%\EasyDOSAgent\consoles\`.
 
 AI nélkül: `edahost term COM3:9600` egy egyszerű terminál (kilépés: `~.`).
+
+**Példa: egy Centurion miniszámítógép** (vagy bármely gép, aminek a
+konzolján monitorprogram fut). A Centurionra semmit nem kell telepíteni: a
+konzolportját kösd a PC-re, és mondd meg az AI-nak, mivel beszél, például:
+*„Nyisd meg a COM3-at a konzol sebességével; ez egy Centurion a
+diagnosztikai monitorral, itt a monitor leírása: mutasd a memóriát 0100-tól.”*
+Az AI begépeli a monitor parancsait, elolvassa a válaszokat, és egy kis
+programot bájtonként be is tud vinni és el is tud indítani, ahogy a
+Centurion emulátorán kipróbáltuk. Hosszabb listát a `term_send_file`
+gépel be soronként, mindig megvárva a promptot.
 
 Az AI itt csak azt látja, amit a gép a vonalra kiír: képernyőmemóriát,
 fájlokat nem, hacsak a gép saját programjai meg nem mutatják őket. Egy

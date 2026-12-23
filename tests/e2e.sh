@@ -10,7 +10,7 @@ python3 "$HERE/agent/bridge.py" lan 6611 > /tmp/eda-bridge-lan.log 2>&1 &
 BR=$!
 sleep 2
 E="/tmp/edahost-e2e -port 6612 -agent 127.0.0.1:6611"
-$E info | grep -q "BRIDGE: Easy DOS Agent 0.3, DOS 6.22" || { echo "lan info FAIL"; fail=1; }
+$E info | grep -q "BRIDGE: Easy DOS Agent 0.4, DOS 6.22" || { echo "lan info FAIL"; fail=1; }
 $E type "ver{ENTER}echo this line is longer than the fifteen key buffer{ENTER}" | grep -q "keyboard controller" || { echo "lan type method FAIL"; fail=1; }
 $E screen > /tmp/eda-screen.txt
 grep -q "^C:\\\\>echo this line is longer than the fifteen key buffer$" /tmp/eda-screen.txt || { echo "lan screen FAIL"; cat /tmp/eda-screen.txt; fail=1; }
@@ -39,7 +39,7 @@ BR=$!
 sleep 2
 E="/tmp/edahost-e2e -port 6613"
 $E list > /tmp/eda-list.txt
-grep -q "R486: Easy DOS Agent 0.3" /tmp/eda-list.txt || { echo "nat list FAIL"; cat /tmp/eda-list.txt; fail=1; }
+grep -q "R486: Easy DOS Agent 0.4" /tmp/eda-list.txt || { echo "nat list FAIL"; cat /tmp/eda-list.txt; fail=1; }
 $E -agent r486 type "dir{ENTER}" >/dev/null || { echo "nat type FAIL"; fail=1; }
 $E -agent r486 screen | grep -q "^C:\\\\>dir$" || { echo "nat screen FAIL"; fail=1; }
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \

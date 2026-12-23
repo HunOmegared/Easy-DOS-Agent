@@ -155,6 +155,9 @@ func handleMCP(s *Selector, req rpcRequest, logger *log.Logger) (any, *rpcError)
 				return map[string]any{"content": []any{map[string]any{"type": "text", "text": "Error: " + err.Error()}},
 					"isError": true}, nil
 			}
+			if pic == nil { // a text screen: text only
+				return map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}, nil
+			}
 			return map[string]any{"content": []any{
 				map[string]any{"type": "image", "data": base64.StdEncoding.EncodeToString(pic), "mimeType": "image/png"},
 				map[string]any{"type": "text", "text": text}}}, nil

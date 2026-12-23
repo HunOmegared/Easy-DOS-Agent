@@ -63,7 +63,7 @@ No arguments. Data:
 | 2 | 1 | agent minor version |
 | 3 | 1 | DOS major version |
 | 4 | 1 | DOS minor version |
-| 5 | 1 | flags: bit 0 = call-home mode, bit 1 = `SCAN` available (AT keyboard controller), bit 2 = file operations (DOS 3.10+), bit 3 = mailbox (`MSGGET`/`MSGPUT`), bit 4 = a keyboard driver (KEYB) was loaded when the agent started |
+| 5 | 1 | flags: bit 0 = call-home mode, bit 1 = `SCAN` available (AT keyboard controller), bit 2 = file operations (DOS 3.10+), bit 3 = mailbox (`MSGGET`/`MSGPUT`), bit 4 = a keyboard driver (KEYB) was loaded when the agent started, bit 5 = screenshot key on (`EDA /SHOT`) |
 | 6 | 2 | frames received |
 | 8 | 2 | frames dropped (busy or too long) |
 | 10 | 2 | frames sent |
@@ -131,9 +131,12 @@ flag are 0 and no INT 13h call is running, or from INT 28h (DOS waiting for a
 key at the prompt; InDOS may be 1 there). Until then the request waits; after
 about 5 seconds the answer is status 4. While working the agent uses its own
 PSP, DTA and INT 23h/24h handlers (a critical error fails the call) and puts
-the program's back afterwards. Every request opens, works and closes, so the
-operations are stateless and safe to repeat. Paths are 0-terminated, at most
-128 bytes, and should be absolute (`C:\DIR\FILE.EXT`).
+the program's back afterwards. Every request names its file and offset, so
+the operations are safe to repeat. The file of a READ or WRITE stays open for
+the next request on the same path and use (no directory update for every
+piece, which was slow on floppies and old disks); it is closed a second after
+the last request, before any other file operation, and on `EDA /U`. Paths are
+0-terminated, at most 128 bytes, and should be absolute (`C:\DIR\FILE.EXT`).
 
 | Op | Arguments | Data |
 | --- | --- | --- |
@@ -190,6 +193,30 @@ that read the mouse themselves get it alike. Status 3: no keyboard controller.
   signs, x, y; y grows upwards). Reply: bytes queued, free bytes. They are fed
   on the timer ticks, at most 24 a tick, and only while IRQ 12 is open: bytes
   that nobody reads would block the keyboard.
+
+### 17 SNAP (the screenshot key)
+
+With `EDA /SHOT[:kb]` the agent keeps that much XMS memory and hooks INT 05h:
+PrtSc sets a flag, and on the next timer tick the agent copies the screen
+into XMS (XMS function 0Bh, interrupts on) and beeps. Layout of the copy:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 4 | `EDSH` |
+| 4 | 1 | kind: 0 = text or CGA (32 KB from the segment at 12), 1 = four planes of 64 KB (read map 0-3), 2 = windows of 64 KB of A000h as the CPU sees it (chain 4; on SVGA 256-colour modes bank by bank through GC 9) |
+| 5 | 1 | planes or windows |
+| 6 | 2 | number of the picture (since loading) |
+| 8 | 4 | BIOS tick count (0040:006C) |
+| 12 | 2 | segment (B800h, B000h or A000h) |
+| 16 | 30 | BIOS data 0040:0049-0066 |
+| 46 | 3 | BIOS data 0040:0084-0086 |
+| 64 | 833 | the `VGA 0` reply |
+| 1024 | | display memory |
+
+* `SNAP 0`: reply = flags (bit 0: on), KB kept (2), pictures taken (2).
+* `SNAP 1, offset (4), length (2, at most 1400)`: reply = offset, length,
+  then the bytes from the copy. Status 6: the key is off; status 5 with the
+  XMS error code when the driver refuses (e.g. past the end).
 
 ## INT 2Fh interface on the DOS machine (multiplex number E7h)
 

@@ -1,7 +1,22 @@
 # Changelog
 
-## Next
+## 0.4 (2026-12-23)
 
+* **Screenshot key:** `EDA /SHOT[:kb]` keeps XMS memory (640 KB by default)
+  and hooks PrtSc: the screen is copied there at once with a short beep
+  (registers, palette, display memory: text, CGA, 16 and 256 colours, mode X,
+  banked SVGA), so a moment can be caught. `dos_screenshot` with `saved` (or
+  `edahost shot saved`) fetches it later; a text screen comes back as text.
+  New agent operation SNAP; HELLO flag bit 5.
+* **Files on slow machines:** the file of a read or write stays open between
+  the pieces of one copy and is closed a second after the last one (or
+  before any other file request). Opening and closing for every 1400 bytes
+  updated the directory each time: slow on floppies and old disks, and the
+  program on the screen had to wait meanwhile (seen as lag when typing on a
+  286 while a game was being copied).
+* The resident part is about 1 KB larger (16.8 KB); its stack is larger too,
+  for the XMS driver.
+* Docs: a Centurion (or any console monitor) example for the terminal agent.
 * **SLIP: the whole agent over a serial cable.** A DOS machine without a
   network card runs the EtherSLIP packet driver and EDA.COM as usual; the host
   speaks SLIP on its serial port (`dos_slip_open`, or `edahost -slip

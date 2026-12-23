@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const hostVersion = "0.3"
+const hostVersion = "0.4"
 
 const usageText = `Easy DOS Agent host %s - use a DOS machine running EDA.COM
 
@@ -168,7 +168,19 @@ func run(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if len(args) > 1 {
 			file = args[1]
 		}
+		if len(args) > 1 && (args[1] == "saved" || args[1] == "-saved") {
+			toolArgs["saved"] = true
+			args = args[1:]
+			file = "screenshot.png"
+			if len(args) > 1 {
+				file = args[1]
+			}
+		}
 		pic, text, err := findTool("dos_screenshot").Image(sel, toolArgs)
+		if err == nil && pic == nil {
+			fmt.Fprintln(stdout, text)
+			return 0
+		}
 		if err == nil {
 			err = os.WriteFile(file, pic, 0o644)
 		}
